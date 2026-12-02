@@ -310,13 +310,17 @@ Checks:
   written and not declared but exists upstream as a *file* at the pinned
   commit is refused with `TEMPLATE_BIND_SOURCE_MISSING` (the template's
   `include` misses it). Every such source is looked up, whatever its name
-  (an extension-less `./data/seed` may be a file); the listing is cached;
+  (an extension-less `./data/seed` may be a file); the listing is cached.
+  When GitHub cannot be reached, a source not named like a file is only
+  warned about (`TEMPLATE_WARN_BIND_CHECK_SKIPPED`) and mounted as a folder;
 - **before and after `up`**, hard: a bind source the deploy writes must be
   a regular file (never created as a folder), and not empty when the
   deploy wrote it with content (an empty upstream placeholder is fine). Its
   mount is written in long syntax with `bind.create_host_path: false`, so
   even a manual `docker compose up` or a restart after the file vanished
-  is refused by Docker instead of mounting an empty folder;
+  is refused by Docker instead of mounting an empty folder (except a mount
+  with an SELinux label, `z`/`Z`, which keeps its short syntax: that API
+  does not relabel);
 - **name-based**, soft (every source kind, incl. custom compose): a bind
   source nothing writes and nothing declares, named like a file (an
   extension such as `.sh`, `.xml`, `.conf`, `.json`, `.yml`, see
@@ -343,7 +347,9 @@ recreated. Which containers are stale is read from the server (file mtime
 against container start), so a file written by a deploy that failed before
 `up`, or refreshed without a restart (database link changes, which then
 flag the app for a redeploy), is applied by the next deploy; a file whose
-content did not change is not rewritten. A file inside a mounted
+content did not change is not rewritten. An app that rewrites such a file
+in place (its own single-file bind) gets it reverted and is recreated on
+every deploy. A file inside a mounted
 **folder** is seen at once and its services are left running, so for
 config the app reloads by itself, mount the folder rather than the file.
 
