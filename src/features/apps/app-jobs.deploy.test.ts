@@ -54,6 +54,12 @@ const state = vi.hoisted(() => ({
 	failUp: false,
 	/** Rendered content of the bind-mounted `volumes/db/init.sql`. */
 	initSql: "",
+	/** Server clock (epoch s): the mtime of files uploaded now. */
+	clock: 100,
+	/** mtime (epoch s) of each uploaded file. */
+	mtimes: new Map<string, number>(),
+	/** Paths uploaded, in order. */
+	uploads: [] as string[],
 	/** The bind check created `volumes/db/data` (missing before). */
 	dataCreated: false,
 	/** `volumes/db/data` is still an empty folder. */
@@ -191,6 +197,10 @@ const fakeExecutor = {
 					: `0 ${createHash("sha256").update(current).digest("hex")}\n`,
 			);
 		}
+		if (command.includes("stat -c %Y")) {
+			const mtime = state.mtimes.get(`${APP_ROOT}/volumes/db/init.sql`);
+			return ok(mtime === undefined ? "" : `0 ${mtime}\n`);
+		}
 		if (command.includes("rmdir --")) {
 			return ok(
 				state.emptyDir ? `replaced=${APP_ROOT}/volumes/db/init.sql\n` : "",
@@ -265,6 +275,8 @@ const fakeExecutor = {
 	},
 	async upload(content: string | Buffer, remotePath: string) {
 		state.files.set(remotePath, content.toString());
+		state.mtimes.set(remotePath, state.clock);
+		state.uploads.push(remotePath);
 	},
 	async readFile(remotePath: string) {
 		return state.files.get(remotePath) ?? "";
@@ -414,6 +426,7 @@ vi.mock("#/features/templates/templates.server.ts", async () => {
 });
 
 const {
+	refreshAppFiles,
 	runApplyServiceEnv,
 	runDeploy,
 	deployThenRotateHook,
@@ -488,6 +501,9 @@ beforeEach(() => {
 	state.configPresent = false;
 	state.failUp = false;
 	state.initSql = "";
+	state.clock = 100;
+	state.mtimes.clear();
+	state.uploads = [];
 	state.dataCreated = false;
 	state.dataEmpty = false;
 	state.oomRows = "";
@@ -1602,31 +1618,50 @@ describe("dependents of a service up recreated restart (BUG-023)", () => {
 });
 
 describe("a changed single-file bind recreates its services", () => {
-	/** `composeIdentityCommand` output: db's `id@startedAt`, api unchanged. */
-	const ids = (db: string) => {
-		const [id, startedAt] = db.split("@");
-		return `db\t${id}\t${startedAt}\trunning\napi\ta1\tt0\trunning`;
-	};
+	const INIT = `${APP_ROOT}/volumes/db/init.sql`;
+	/** Identities: db started at `dbStarted` (epoch s), api unchanged. */
+	const ids = (db: string, dbStarted: number) =>
+		`db\t${db}\t${new Date(dbStarted * 1000).toISOString()}\trunning\napi\ta1\tt0\trunning`;
 	const recreates = () =>
 		state.commands.filter((command) => command.includes("--force-recreate"));
+	/** A first deploy at 100, its db container started at 150. */
+	const deployed = async () => {
+		state.initSql = "create role a;";
+		state.identities = ["", ids("d1", 150)];
+		await runDeploy("app-1", "deploy", undefined, ctx());
+		expect(recreates()).toEqual([]);
+		state.commands = [];
+		state.events = [];
+		state.uploads = [];
+	};
 
 	beforeEach(() => {
 		state.withApi = true;
 		state.ps = "db\trunning\t0\t0\thealthy\napi\trunning\t0\t0\t\n";
 	});
 
-	it("recreates db after up, then restarts what depends on it", async () => {
-		state.initSql = "create role a;";
-		await runDeploy("app-1", "deploy", undefined, ctx());
+	it("never rewrites a file whose content did not change", async () => {
+		await deployed();
+		state.clock = 200;
+		state.identities = [ids("d1", 150)];
+		await runDeploy("app-1", "redeploy", undefined, ctx());
+		expect(state.uploads).not.toContain(INIT);
+		// Same mtime: nothing stale, nothing recreated.
+		expect(state.mtimes.get(INIT)).toBe(100);
 		expect(recreates()).toEqual([]);
+		// Files Nitrobase rewrites every time still are.
+		expect(state.uploads).toContain(`${APP_ROOT}/.env`);
+	});
 
-		state.commands = [];
-		state.events = [];
+	it("recreates db after up, then restarts what depends on it", async () => {
+		await deployed();
+		state.clock = 200;
 		state.initSql = "create role b;";
 		// Before up, after up (left alone), after the recreate.
-		state.identities = [ids("d1@t0"), ids("d1@t0"), ids("d2@t1")];
+		state.identities = [ids("d1", 150), ids("d1", 150), ids("d2", 250)];
 		const outcome = await runDeploy("app-1", "redeploy", undefined, ctx());
 		expect(outcome.success).toBe(true);
+		expect(state.uploads).toContain(INIT);
 		expect(recreates()).toHaveLength(1);
 		expect(recreates()[0]).toMatch(
 			/--no-deps --no-build --force-recreate 'db'/,
@@ -1639,11 +1674,7 @@ describe("a changed single-file bind recreates its services", () => {
 			services: { $list: ["db"] },
 			files: { $list: ["volumes/db/init.sql"] },
 		});
-		// The digest was read before the new file was written.
-		const digest = state.commands.findIndex((c) => c.includes("sha256sum"));
 		const up = state.commands.findIndex((c) => c.includes(" up -d"));
-		expect(digest).toBeGreaterThan(-1);
-		expect(digest).toBeLessThan(up);
 		expect(state.commands.indexOf(recreates()[0])).toBeGreaterThan(up);
 		// restart_dependents: api reconnects to the new db.
 		expect(
@@ -1653,23 +1684,72 @@ describe("a changed single-file bind recreates its services", () => {
 		).toEqual({ changed: { $list: ["db"] }, services: { $list: ["api"] } });
 	});
 
-	it("recreates nothing when the content is the same", async () => {
-		state.initSql = "create role a;";
-		await runDeploy("app-1", "deploy", undefined, ctx());
-		state.commands = [];
-		state.identities = [ids("d1@t0")];
+	it("recreates on the retry of a deploy that failed before up", async () => {
+		await deployed();
+		state.clock = 200;
+		state.initSql = "create role b;";
+		state.failPull = true;
+		expect(
+			(await runDeploy("app-1", "redeploy", undefined, ctx())).success,
+		).toBe(false);
+		expect(state.mtimes.get(INIT)).toBe(200);
+		expect(recreates()).toEqual([]);
+
+		// The retry finds the file already written: not rewritten, but db
+		// still runs on the old one.
+		state.failPull = false;
+		state.clock = 300;
+		state.uploads = [];
+		state.identities = [ids("d1", 150), ids("d1", 150), ids("d2", 350)];
+		const outcome = await runDeploy("app-1", "redeploy", undefined, ctx());
+		expect(outcome.success).toBe(true);
+		expect(state.uploads).not.toContain(INIT);
+		expect(recreates()).toHaveLength(1);
+		expect(recreates()[0]).toMatch(/--force-recreate 'db'/);
+	});
+
+	it("recreates nothing that up recreated already", async () => {
+		await deployed();
+		state.clock = 200;
+		state.initSql = "create role b;";
+		state.identities = [ids("d1", 150), ids("d2", 250)];
 		await runDeploy("app-1", "redeploy", undefined, ctx());
 		expect(recreates()).toEqual([]);
 		expect(codes()).not.toContain("deploy.recreating_changed_files");
 	});
 
-	it("recreates nothing that up recreated already", async () => {
-		state.initSql = "create role a;";
-		await runDeploy("app-1", "deploy", undefined, ctx());
-		state.commands = [];
+	it("refreshed files restart nothing, but name the stale service", async () => {
+		await deployed();
+		state.row.needsRedeploy = false;
+		state.clock = 200;
 		state.initSql = "create role b;";
-		state.identities = [ids("d1@t0"), ids("d2@t1")];
-		await runDeploy("app-1", "redeploy", undefined, ctx());
+		state.identities = [ids("d1", 150)];
+		await refreshAppFiles(fakeExecutor as never, "app-1", ctx());
+		expect(state.uploads).toContain(INIT);
 		expect(recreates()).toEqual([]);
+		expect(state.commands.some((c) => / restart /.test(c))).toBe(false);
+		expect(
+			state.events.find((event) => event.code === "deploy.files_stale")?.params,
+		).toEqual({
+			services: { $list: ["db"] },
+			files: { $list: ["volumes/db/init.sql"] },
+		});
+		expect(state.row.needsRedeploy).toBe(true);
+
+		// The next deploy applies it.
+		state.commands = [];
+		state.clock = 300;
+		state.identities = [ids("d1", 150), ids("d1", 150), ids("d2", 350)];
+		await runDeploy("app-1", "redeploy", undefined, ctx());
+		expect(recreates()).toHaveLength(1);
+	});
+
+	it("a refresh that changes no mounted file warns of nothing", async () => {
+		await deployed();
+		state.clock = 200;
+		state.identities = [ids("d1", 150)];
+		await refreshAppFiles(fakeExecutor as never, "app-1", ctx());
+		expect(state.uploads).not.toContain(INIT);
+		expect(codes()).not.toContain("deploy.files_stale");
 	});
 });

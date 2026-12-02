@@ -38,10 +38,12 @@ import {
 	downgradeRisk,
 } from "#/server/services/app-updates/policy.ts";
 import {
-	bindFileDigestsScript,
-	changedFileBinds,
-	parseBindFileDigests,
-	servicesToRecreate,
+	fileDigestsScript,
+	fileMtimesScript,
+	filesToWrite,
+	parseFileDigests,
+	parseFileMtimes,
+	staleFileBinds,
 } from "#/server/services/apps/bind-file-changes.ts";
 import {
 	type AppLocation,
@@ -442,7 +444,14 @@ export async function uploadRendered(
 			}
 		}
 	}
-	for (const file of rendered.files) {
+	// Unchanged files are not rewritten: a new inode and mtime would mark
+	// the containers mounting them as stale (`bind-file-changes.ts`).
+	for (const file of await renderedFilesToWrite(
+		executor,
+		location,
+		rendered.files,
+		ctx,
+	)) {
 		await executor.upload(
 			file.content,
 			`${location.appRoot}/${file.path}`,
@@ -475,6 +484,33 @@ export async function uploadRendered(
 		`${location.appRoot}/.env`,
 		"0600",
 	);
+}
+
+/**
+ * The rendered files whose server copy is missing or differs (one digest
+ * script for all). A failed read is a warning: every file is written.
+ */
+async function renderedFilesToWrite(
+	executor: Executor,
+	location: AppLocation,
+	files: RenderedTemplate["files"],
+	ctx: JobContext,
+): Promise<RenderedTemplate["files"]> {
+	if (files.length === 0) return files;
+	const paths = files.map((file) => file.path);
+	try {
+		const output = await run(
+			executor,
+			ctx,
+			fileDigestsScript(location, paths),
+			"APP_FILES_PREPARE_FAILED",
+			{ quiet: true },
+		);
+		return filesToWrite(files, parseFileDigests(output, paths));
+	} catch (error) {
+		logWarning(ctx, error);
+		return files;
+	}
 }
 
 function sameValues(
@@ -1293,14 +1329,6 @@ export async function runDeploy(
 		// compose untouched.
 		await driver.prepare?.(step);
 		await persistRenderedEnv(app.id, rendered);
-		// Single-file binds this upload changes: `up` leaves their
-		// services on the old file (see `bind-file-changes.ts`).
-		const changedBinds = await readChangedFileBinds(
-			executor,
-			location,
-			rendered,
-			ctx,
-		);
 		touched = true;
 		ctx.setCancelState?.("app_partly_updated");
 		await uploadRendered(executor, location, rendered, ctx);
@@ -1357,15 +1385,16 @@ export async function runDeploy(
 		}
 		let after = before && (await readIdentities(executor, location, ctx));
 		await recheckBindSources(executor, location, ctx, rendered.fileBinds);
-		if (
-			await recreateForChangedFiles(
-				executor,
-				location,
-				ctx,
-				servicesToRecreate(changedBinds, before, after),
-				changedBinds,
-			)
-		) {
+		// Containers `up` left on an older single-file bind (changed by this
+		// deploy, or by an earlier one that failed before `up`).
+		const stale = await readStaleFileBinds(
+			executor,
+			location,
+			fileBindsOf(rendered).required,
+			after ?? (await readIdentities(executor, location, ctx)),
+			ctx,
+		);
+		if (await recreateForChangedFiles(executor, location, ctx, stale)) {
 			// Their dependents restart below, like after `up` (BUG-023).
 			after = before && (await readIdentities(executor, location, ctx));
 		}
@@ -1440,62 +1469,56 @@ export async function runDeploy(
 }
 
 /**
- * Before the upload: the single-file binds whose file it changes (read
- * from the server's current files). A failed read is a warning: nothing
- * is recreated then, as before.
+ * Running services reading an older version of a file they mount as a
+ * single file (see `bind-file-changes.ts`), read from the server: file
+ * mtimes against container start times. Unknown containers, or a failed
+ * read (a warning): none.
  */
-async function readChangedFileBinds(
+async function readStaleFileBinds(
 	executor: Executor,
 	location: AppLocation,
-	rendered: RenderedTemplate,
+	binds: readonly AppBindSource[],
+	identities: ProjectIdentities | null,
 	ctx: JobContext,
-): Promise<AppBindSource[]> {
-	const binds = fileBindsOf(rendered).required;
-	if (binds.length === 0) return [];
+): Promise<{ services: string[]; files: string[] }> {
+	const none = { services: [], files: [] };
+	if (binds.length === 0 || !identities) return none;
 	const paths = [...new Set(binds.map((bind) => bind.path))];
 	try {
 		const output = await run(
 			executor,
 			ctx,
-			bindFileDigestsScript(location, paths),
+			fileMtimesScript(location, paths),
 			"APP_FILES_PREPARE_FAILED",
 			{ quiet: true },
 		);
-		return changedFileBinds({
+		return staleFileBinds({
 			binds,
-			files: rendered.files,
-			previous: parseBindFileDigests(output, paths),
+			mtimes: parseFileMtimes(output, paths),
+			identities,
 		});
 	} catch (error) {
 		logWarning(ctx, error);
-		return [];
+		return none;
 	}
 }
 
 /**
- * After `up`: recreate `services`, which mount a file the deploy changed
- * as a single file (their container still reads the old one). Whether any
- * was recreated.
+ * After `up`: recreate the `stale` services (their container still reads
+ * an older version of a file it mounts as a single file). Whether any was
+ * recreated.
  */
 async function recreateForChangedFiles(
 	executor: Executor,
 	location: AppLocation,
 	ctx: JobContext,
-	services: string[],
-	changed: AppBindSource[],
+	stale: { services: string[]; files: string[] },
 ): Promise<boolean> {
+	const { services, files } = stale;
 	if (services.length === 0) return false;
 	ctx.event("deploy.recreating_changed_files", {
 		services: { $list: services },
-		files: {
-			$list: [
-				...new Set(
-					changed
-						.filter((bind) => services.includes(bind.service))
-						.map((bind) => bind.path),
-				),
-			],
-		},
+		files: { $list: files },
 	});
 	await run(
 		executor,
@@ -1623,12 +1646,29 @@ export async function refreshAppFiles(
 		await getAppServer(app),
 	);
 	await persistRenderedEnv(app.id, rendered);
-	await uploadRendered(executor, appLocation(app), rendered, ctx);
+	const location = appLocation(app);
+	await uploadRendered(executor, location, rendered, ctx);
 	await setStatus(app.id, { composeDeployed: rendered.compose });
 	ctx.event("deploy.files_refreshed", {
 		app: app.name,
 		count: rendered.linkNetworks.length,
 	});
+	// Not restarted (see above): a service mounting a changed file as a
+	// single file reads the old one until the next deploy recreates it.
+	const stale = await readStaleFileBinds(
+		executor,
+		location,
+		fileBindsOf(rendered).required,
+		await readIdentities(executor, location, ctx),
+		ctx,
+	);
+	if (stale.services.length > 0) {
+		ctx.event("deploy.files_stale", {
+			services: { $list: stale.services },
+			files: { $list: stale.files },
+		});
+		await setStatus(app.id, { needsRedeploy: true });
+	}
 }
 
 /** Log events and failure code of each service action. */

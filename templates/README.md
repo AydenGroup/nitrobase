@@ -339,9 +339,13 @@ A redeploy that changes a file mounted **as a single file** recreates the
 services mounting it (and restarts their running dependents, unless
 `restart_dependents = false`): the file is replaced, not edited in place,
 and a single-file mount keeps reading the old file until its container is
-recreated. A file inside a mounted **folder** is seen at once and its
-services are left running, so for config the app reloads by itself, mount
-the folder rather than the file.
+recreated. Which containers are stale is read from the server (file mtime
+against container start), so a file written by a deploy that failed before
+`up`, or refreshed without a restart (database link changes, which then
+flag the app for a redeploy), is applied by the next deploy; a file whose
+content did not change is not rewritten. A file inside a mounted
+**folder** is seen at once and its services are left running, so for
+config the app reloads by itself, mount the folder rather than the file.
 
 When upstream adds a bind-mounted file in a release, include it from that
 release on, so older releases (without the file) still fetch:
