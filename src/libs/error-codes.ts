@@ -333,6 +333,7 @@ export interface ErrorParamsMap
 	TEMPLATE_BIND_SOURCE_EMPTY: { service: string; path: string };
 	TEMPLATE_PORT_UNKNOWN: { port: string };
 	TEMPLATE_WARN_UPSTREAM_RESERVED: { name: string };
+	TEMPLATE_WARN_BIND_CHECK_SKIPPED: { paths: CodedValue };
 	TEMPLATE_WARN_VARIABLE_RESERVED: { name: string };
 	TEMPLATE_WARN_CUSTOM_IGNORED: { service: string; name: string };
 	TEMPLATE_WARN_LINKED_IGNORED: { service: string; name: string };
@@ -1698,6 +1699,9 @@ export const errorCodes = {
 	}),
 	TEMPLATE_PORT_UNKNOWN: msg({
 		id: "Unknown port {port}.",
+	}),
+	TEMPLATE_WARN_BIND_CHECK_SKIPPED: msg({
+		id: "Could not check upstream whether {paths} are files (GitHub unreachable): mounted as folders, created empty when missing",
 	}),
 	TEMPLATE_WARN_UPSTREAM_RESERVED: msg({
 		id: "Ignored upstream {name} (reserved for Docker Compose)",

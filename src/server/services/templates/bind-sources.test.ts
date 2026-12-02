@@ -5,8 +5,8 @@ import {
 	assertBindSourcesFetched,
 	declaredDataPaths,
 	fileBindSources,
-	needsUpstreamListing,
 	unwrittenBindSources,
+	upstreamListingCandidates,
 } from "./bind-sources";
 
 vi.mock("@lingui/core/macro", () => ({
@@ -164,15 +164,27 @@ describe("bind sources in the app folder", () => {
 		).not.toThrow();
 	});
 
-	it("lists upstream for every unwritten candidate, whatever its name", () => {
-		// `data/seed` may be a file upstream: the name cannot tell.
+	it("looks up every unwritten candidate, whatever its name", () => {
+		// `data/seed` may be a file upstream: the name cannot tell. Only
+		// names like files needed the listing before: the others are checked
+		// on a best-effort basis (never failing a render on GitHub).
 		expect(
-			needsUpstreamListing([
+			upstreamListingCandidates([
 				{ service: "db", path: "volumes/db/data" },
 				{ service: "db", path: "data/seed" },
+				{ service: "ch", path: "clickhouse-init.sh" },
 			]),
-		).toBe(true);
-		expect(needsUpstreamListing([])).toBe(false);
+		).toEqual({
+			required: [{ service: "ch", path: "clickhouse-init.sh" }],
+			bestEffort: [
+				{ service: "db", path: "volumes/db/data" },
+				{ service: "db", path: "data/seed" },
+			],
+		});
+		expect(upstreamListingCandidates([])).toEqual({
+			required: [],
+			bestEffort: [],
+		});
 		expect(() =>
 			assertBindSourcesFetched(
 				[{ service: "db", path: "data/seed" }],

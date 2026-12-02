@@ -113,14 +113,24 @@ export function unwrittenBindSources(input: {
 }
 
 /**
- * Whether the upstream listing must be consulted for these unwritten bind
- * sources: whenever there is one. A name does not tell a file from a
- * folder (`./data/seed` may be either), and the listing is cheap (cached
- * tree listings, nothing downloaded), so every candidate is checked
- * against upstream instead of only those named like files.
+ * Which unwritten bind sources to look up in the upstream listing. A name
+ * does not tell a file from a folder (`./data/seed` may be either), so
+ * every candidate is looked up:
+ * - `required`: named like a file, as before: a failed listing fails the
+ *   render;
+ * - `bestEffort`: any other name. Their tree listings may not be cached
+ *   yet (immutable by SHA once fetched), so a GitHub outage or rate limit
+ *   only skips their check (a warning): a render that needed no GitHub
+ *   before never fails for it.
  */
-export function needsUpstreamListing(candidates: AppBindSource[]): boolean {
-	return candidates.length > 0;
+export function upstreamListingCandidates(candidates: AppBindSource[]): {
+	required: AppBindSource[];
+	bestEffort: AppBindSource[];
+} {
+	return {
+		required: candidates.filter((bind) => looksLikeFile(bind.path)),
+		bestEffort: candidates.filter((bind) => !looksLikeFile(bind.path)),
+	};
 }
 
 /**
