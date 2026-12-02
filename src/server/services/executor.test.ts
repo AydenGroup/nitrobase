@@ -100,7 +100,8 @@ describe("managed file scripts", () => {
 			};
 		};
 		await expect(
-			writeManagedFile(exec, "héllo", "/etc/nitrobase/apps/a/x.yml"),
+			// A check mark: one character, three bytes.
+			writeManagedFile(exec, "ok ✓", "/etc/nitrobase/apps/a/x.yml"),
 		).rejects.toMatchObject({
 			code: "FILE_WRITE_INCOMPLETE",
 			params: { path: "/etc/nitrobase/apps/a/x.yml", expected: 6, actual: 0 },
