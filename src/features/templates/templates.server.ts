@@ -624,8 +624,9 @@ export async function renderTemplate(
 			? withUpstreamRefusals(version, renderFiles)
 			: renderFiles();
 		// A bind source upstream has as a file but that was not fetched
-		// would become an empty directory on the server: refused here. The
-		// listing is only fetched when a candidate is named like a file.
+		// would become an empty directory on the server: refused here.
+		// Every unwritten, undeclared candidate is checked (an extension-less
+		// `./data/seed` may be a file); the listing is cached and cheap.
 		const unwritten = unwrittenBindSources({
 			...rendered,
 			dataPaths: declaredDataPaths(manifest),

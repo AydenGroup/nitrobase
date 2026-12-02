@@ -148,20 +148,26 @@ describe("bind sources in the app folder", () => {
 		).not.toThrow();
 	});
 
-	it("lists upstream only when a candidate is named like a file", () => {
+	it("lists upstream for every unwritten candidate, whatever its name", () => {
+		// `data/seed` may be a file upstream: the name cannot tell.
 		expect(
 			needsUpstreamListing([
 				{ service: "db", path: "volumes/db/data" },
-				{ service: "db", path: "pb_data" },
-			]),
-		).toBe(false);
-		expect(needsUpstreamListing([])).toBe(false);
-		expect(
-			needsUpstreamListing([
-				{ service: "db", path: "volumes/db/data" },
-				{ service: "clickhouse", path: "clickhouse-init.sh" },
+				{ service: "db", path: "data/seed" },
 			]),
 		).toBe(true);
+		expect(needsUpstreamListing([])).toBe(false);
+		expect(() =>
+			assertBindSourcesFetched(
+				[{ service: "db", path: "data/seed" }],
+				new Set(["data/seed"]),
+			),
+		).toThrow(
+			expect.objectContaining({
+				code: "TEMPLATE_BIND_SOURCE_MISSING",
+				params: { service: "db", path: "data/seed" },
+			}),
+		);
 	});
 });
 

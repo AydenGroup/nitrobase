@@ -18,7 +18,8 @@ import { TemplateError } from "./naming";
  * - declared runtime data (template `data_binds`, `[backup] paths`/`reset`;
  *   custom compose `dataBinds`): left to the app;
  * - anything else, unwritten: refused at render when upstream has a file
- *   at that path (`assertBindSourcesFetched`, the Appwrite bug). Otherwise,
+ *   at that path, whatever its name (`assertBindSourcesFetched`, the
+ *   Appwrite bug; an extension-less `./data/seed` too). Otherwise,
  *   when its name says file (`#/config/bind-files.ts`): a warning before
  *   `up`, and a failure after `up` if it is still an empty directory (soft
  *   check: e.g. a file the owner put on the server keeps working). Any
@@ -112,12 +113,14 @@ export function unwrittenBindSources(input: {
 }
 
 /**
- * Whether the upstream listing is worth fetching for these unwritten bind
- * sources: only when one of them is named like a file (an extension-less
- * folder like `volumes/db/data` never needs it).
+ * Whether the upstream listing must be consulted for these unwritten bind
+ * sources: whenever there is one. A name does not tell a file from a
+ * folder (`./data/seed` may be either), and the listing is cheap (cached
+ * tree listings, nothing downloaded), so every candidate is checked
+ * against upstream instead of only those named like files.
  */
 export function needsUpstreamListing(candidates: AppBindSource[]): boolean {
-	return candidates.some((bind) => looksLikeFile(bind.path));
+	return candidates.length > 0;
 }
 
 /**
