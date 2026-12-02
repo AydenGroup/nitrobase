@@ -16,7 +16,7 @@ databases or your own Git repository in a few clicks, with HTTPS, backups, monit
 [Development](#development) ·
 [License](#license)
 
-![Status](https://img.shields.io/badge/status-beta-orange)
+![Status](https://img.shields.io/badge/status-stable-green)
 ![License](https://img.shields.io/badge/license-FSL--1.1--ALv2-blue)
 ![Stack](https://img.shields.io/badge/TanStack%20Start-React%2019-informational)
 ![Runtime](https://img.shields.io/badge/runtime-Bun-black)
@@ -93,7 +93,7 @@ On any machine with [Docker](https://docs.docker.com/get-docker/) (amd64 or arm6
 docker run --rm -it \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v /opt/nitrobase:/opt/nitrobase \
-  ghcr.io/aydengroup/nitrobase-installer:beta
+  ghcr.io/aydengroup/nitrobase-installer:latest
 ```
 
 The image runs the [install script](#with-the-install-script-ubuntu-or-debian-vps) below, through your Docker instead of the host's package manager. It skips the OS check and the Docker install, writes the same `/opt/nitrobase/.env` with generated secrets and a one-time setup token, starts Nitrobase, waits until it is healthy, and prints the panel URL, the setup token and the reminder to **back up the secrets**. Any [installer option](#installer-options) can follow the image name.
@@ -103,19 +103,19 @@ The two mounts:
 - `-v /var/run/docker.sock:/var/run/docker.sock` lets the installer drive your Docker. Without it, the installer stops with an error that names this flag.
 - `-v /opt/nitrobase:/opt/nitrobase` is the install folder. It **must be the same path on both sides**: Docker resolves the compose project folder on the host, and the in-panel upgrade mounts that folder again later. The installer checks this and prints the exact `-v` to use if it is missing or different. For another folder, change both sides and pass `--dir`: `-v /srv/nitrobase:/srv/nitrobase ... --dir /srv/nitrobase`.
 
-**Version.** Nitrobase is in beta, so the commands here use `:beta`, which always installs the newest pre-release. `:latest` installs the latest stable release and exists from the first stable release on. `ghcr.io/aydengroup/nitrobase-installer:<version>` (for example `:0.1.0-beta.11`) installs exactly that release. `--version <v>` overrides the image's version. On an existing install, the version already installed is kept unless you pass `--version`, so an older installer image never downgrades it.
+**Version.** The commands here use `:latest`, which installs the latest stable release. `:beta` installs the newest pre-release, to try upcoming versions. `ghcr.io/aydengroup/nitrobase-installer:<version>` (for example `:0.1.0`) installs exactly that release. `--version <v>` overrides the image's version. On an existing install, the version already installed is kept unless you pass `--version`, so an older installer image never downgrades it.
 
-**Docker Hub.** Both images are also published on Docker Hub as [`jimmyphong/nitrobase`](https://hub.docker.com/r/jimmyphong/nitrobase) and [`jimmyphong/nitrobase-installer`](https://hub.docker.com/r/jimmyphong/nitrobase-installer), with the same tags: `jimmyphong/nitrobase-installer:beta` works in the commands above. GHCR stays the default source, which the installer and the in-panel upgrade use (Docker Hub limits anonymous pulls).
+**Docker Hub.** Both images are also published on Docker Hub as [`jimmyphong/nitrobase`](https://hub.docker.com/r/jimmyphong/nitrobase) and [`jimmyphong/nitrobase-installer`](https://hub.docker.com/r/jimmyphong/nitrobase-installer), with the same tags: `jimmyphong/nitrobase-installer:latest` works in the commands above. GHCR stays the default source, which the installer and the in-panel upgrade use (Docker Hub limits anonymous pulls).
 
 **Upgrade and uninstall** use the same image and mounts:
 
 ```bash
 docker run --rm -it -v /var/run/docker.sock:/var/run/docker.sock -v /opt/nitrobase:/opt/nitrobase \
-  ghcr.io/aydengroup/nitrobase-installer:beta --version <v>        # upgrade (or Settings → Instance)
+  ghcr.io/aydengroup/nitrobase-installer:latest --version <v>        # upgrade (or Settings → Instance)
 docker run --rm -it -v /var/run/docker.sock:/var/run/docker.sock -v /opt/nitrobase:/opt/nitrobase \
-  ghcr.io/aydengroup/nitrobase-installer:beta --uninstall          # stop; data and .env stay
+  ghcr.io/aydengroup/nitrobase-installer:latest --uninstall          # stop; data and .env stay
 docker run --rm -it -v /var/run/docker.sock:/var/run/docker.sock -v /opt/nitrobase:/opt/nitrobase \
-  ghcr.io/aydengroup/nitrobase-installer:beta --uninstall --purge  # also delete the data
+  ghcr.io/aydengroup/nitrobase-installer:latest --uninstall --purge  # also delete the data
 ```
 
 `--purge` empties the install folder. The empty folder itself stays on the host, because it is the mount point (`rmdir /opt/nitrobase` removes it).
@@ -130,7 +130,7 @@ docker run --rm -it -v /var/run/docker.sock:/var/run/docker.sock -v /opt/nitroba
 docker run --rm -it \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v "$HOME/nitrobase:$HOME/nitrobase" \
-  ghcr.io/aydengroup/nitrobase-installer:beta --dir "$HOME/nitrobase"
+  ghcr.io/aydengroup/nitrobase-installer:latest --dir "$HOME/nitrobase"
 ```
 
 The path may only contain letters, digits, `.`, `_`, `-` and `/`. Then open `http://localhost:3000`. On Windows, run the command from a WSL 2 shell.
@@ -178,7 +178,7 @@ In an empty folder, with [Docker](https://docs.docker.com/get-docker/) and Docke
 
 ```bash
 mkdir nitrobase && cd nitrobase
-VERSION=0.1.0-beta.11
+VERSION=0.1.0
 BASE=https://github.com/AydenGroup/nitrobase/releases/download/v$VERSION
 curl -fsSL -o compose.yaml "$BASE/docker-compose.prod.yml" && curl -fsSL -o .env "$BASE/env.example"
 for key in ENCRYPTION_KEY SESSION_SECRET POSTGRES_PASSWORD; do sed -i.bak "s|^$key=.*|$key=$(openssl rand -hex 32)|" .env; done
