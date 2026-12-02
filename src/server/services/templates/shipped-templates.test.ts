@@ -590,12 +590,27 @@ describe("bind-mounted upstream files (appwrite 2.4.0 clickhouse)", () => {
 		expect(paths).toContain("clickhouse-init.sh");
 		expect(rendered.fileBinds.required).toEqual(
 			expect.arrayContaining([
-				{ service: "clickhouse", path: "clickhouse-config.xml" },
-				{ service: "clickhouse", path: "clickhouse-init.sh" },
-				{ service: "mongodb", path: "mongo-init.js" },
+				{ service: "clickhouse", path: "clickhouse-config.xml", empty: false },
+				{ service: "clickhouse", path: "clickhouse-init.sh", empty: false },
+				{ service: "mongodb", path: "mongo-init.js", empty: false },
 			]),
 		);
 		expect(rendered.fileBinds.named).toEqual([]);
+		// Docker refuses them at `up` when missing instead of creating a
+		// folder; the read-only flag is kept, other binds stay short syntax.
+		const clickhouse = (
+			rendered.composeModel.services as Record<string, { volumes: unknown[] }>
+		).clickhouse;
+		expect(clickhouse.volumes).toContainEqual({
+			type: "bind",
+			source: `${rendered.appRoot}/clickhouse-init.sh`,
+			target: "/docker-entrypoint-initdb.d/clickhouse-init.sh",
+			read_only: true,
+			bind: { create_host_path: false },
+		});
+		expect(clickhouse.volumes).toContain(
+			"appwrite-clickhouse:/var/lib/clickhouse:rw",
+		);
 	});
 
 	it("does not fetch them for releases before 2.4.0 (upstream has none)", () => {
@@ -633,11 +648,15 @@ describe("bind-mounted upstream files (appwrite 2.4.0 clickhouse)", () => {
 		);
 		expect(rendered.fileBinds).toEqual({
 			required: [
-				{ service: "mongodb", path: "mongo-init.js" },
-				{ service: "mongodb", path: "mongo-entrypoint.sh" },
+				{ service: "mongodb", path: "mongo-init.js", empty: false },
+				{ service: "mongodb", path: "mongo-entrypoint.sh", empty: false },
 			],
 			named: [],
 		});
+		// Declared runtime data keeps its short syntax.
+		expect(rendered.compose).toContain(
+			`${rendered.appRoot}/clickhouse-init.sh:/docker-entrypoint-initdb.d/clickhouse-init.sh:ro`,
+		);
 	});
 });
 

@@ -63,6 +63,11 @@ export interface ComposeTransformContext {
 	 * minus the template's `no_default_restart` services. Unset: none added.
 	 */
 	defaultRestart?: DefaultRestart;
+	/**
+	 * Files the deploy writes (app-relative): a bind mount of one becomes
+	 * long syntax with `bind.create_host_path: false` (`strictFileBind`).
+	 */
+	renderedFiles?: readonly string[];
 }
 
 export interface ComposeTransformResult {
@@ -194,6 +199,58 @@ function rewriteVolumeSource(
 	return source;
 }
 
+/** Short-syntax bind options and where long syntax puts them. */
+const PROPAGATION = new Set([
+	"shared",
+	"slave",
+	"private",
+	"rshared",
+	"rslave",
+	"rprivate",
+]);
+const CONSISTENCY = new Set(["cached", "delegated", "consistent"]);
+
+/**
+ * A bind mount of a file the deploy writes, refused by Docker when the
+ * file is missing (`bind.create_host_path: false`) instead of mounted as
+ * the empty directory Docker would create: a manual `up` or a restart
+ * after the file vanished then fails at once instead of crash-looping.
+ * Target, read-only, propagation and consistency are kept. Left as it is
+ * (null): an entry with an SELinux label (`z`/`Z`, `bind.selinux`), since
+ * `create_host_path: false` makes compose use the Mount API, which does
+ * not relabel (and `bind.selinux` needs a newer compose spec), and a
+ * short-syntax entry with an option long syntax cannot hold.
+ */
+function strictFileBind(entry: string | Obj, source: string): Obj | null {
+	if (isObj(entry)) {
+		const bind = entry.bind === undefined ? {} : entry.bind;
+		if (!isObj(bind) || bind.selinux !== undefined) return null;
+		return { ...entry, source, bind: { ...bind, create_host_path: false } };
+	}
+	const [, target, options, ...extra] = entry.split(":");
+	if (!target || extra.length > 0) return null;
+	const out: Obj = { type: "bind", source, target };
+	const bind: Obj = {};
+	for (const option of options ? options.split(",") : []) {
+		if (option === "ro") out.read_only = true;
+		else if (option === "rw") continue;
+		else if (PROPAGATION.has(option)) bind.propagation = option;
+		else if (CONSISTENCY.has(option)) out.consistency = option;
+		else return null;
+	}
+	out.bind = { ...bind, create_host_path: false };
+	return out;
+}
+
+/** Whether an absolute bind source is a file the deploy writes. */
+function isRenderedFile(source: string, ctx: ComposeTransformContext): boolean {
+	if (!ctx.renderedFiles?.length || !source.startsWith(`${ctx.appRoot}/`)) {
+		return false;
+	}
+	const rel = source.slice(ctx.appRoot.length + 1);
+	return ctx.renderedFiles.some((file) => path.posix.normalize(file) === rel);
+}
+
 function transformVolumes(
 	volumes: unknown,
 	ctx: ComposeTransformContext,
@@ -216,21 +273,28 @@ function transformVolumes(
 				warnings,
 				namedVolumes,
 			);
-			return [rewritten, ...rest].join(":");
+			const short = [rewritten, ...rest].join(":");
+			return (
+				(isRenderedFile(rewritten, ctx) && strictFileBind(short, rewritten)) ||
+				short
+			);
 		}
 		if (isObj(entry)) {
 			const type = entry.type ?? "volume";
 			if (type === "bind" && typeof entry.source === "string") {
-				return {
-					...entry,
-					source: rewriteVolumeSource(
-						entry.source,
-						ctx,
-						service,
-						warnings,
-						namedVolumes,
-					),
-				};
+				const source = rewriteVolumeSource(
+					entry.source,
+					ctx,
+					service,
+					warnings,
+					namedVolumes,
+				);
+				return (
+					(isRenderedFile(source, ctx) && strictFileBind(entry, source)) || {
+						...entry,
+						source,
+					}
+				);
 			}
 			if (type === "volume" && typeof entry.source === "string") {
 				namedVolumes.add(entry.source);

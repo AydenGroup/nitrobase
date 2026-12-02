@@ -534,6 +534,15 @@ export function renderFromFiles(
 			},
 		),
 	};
+	// What the deploy writes besides the compose itself (sources merged
+	// into it or into `.env` are not written as such).
+	const isWritten = (file: { path: string }) =>
+		file.path !== APP_NETWORKS_FILE &&
+		file.path !== source.compose &&
+		file.path !== manifest.overlay &&
+		!manifest.overlays.some((item) => item.path === file.path) &&
+		file.path !== source.env_defaults &&
+		file.path !== ".env";
 	const transformed = transformCompose(
 		composeWithOverlay(composeFile.content.toString("utf8"), [
 			input.overlay,
@@ -549,6 +558,8 @@ export function renderFromFiles(
 						keep: manifest.no_default_restart,
 					}
 				: undefined,
+			// Missing at `up`, a bind-mounted one is refused, not created.
+			renderedFiles: files.filter(isWritten).map((file) => file.path),
 		},
 	);
 	warnings.push(...transformed.warnings);
@@ -668,15 +679,7 @@ export function renderFromFiles(
 
 	// Shared networks the containers join after `up` (apps/networks.ts);
 	// written even when empty, so an emptied list is not left stale.
-	const written = files.filter(
-		(file) =>
-			file.path !== APP_NETWORKS_FILE &&
-			file.path !== source.compose &&
-			file.path !== manifest.overlay &&
-			!manifest.overlays.some((item) => item.path === file.path) &&
-			file.path !== source.env_defaults &&
-			file.path !== ".env",
-	);
+	const written = files.filter(isWritten);
 	written.push({
 		path: APP_NETWORKS_FILE,
 		content: Buffer.from(renderNetworksFile(transformed.networkAttachments)),

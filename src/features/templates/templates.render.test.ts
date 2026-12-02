@@ -26,6 +26,10 @@ const state = vi.hoisted(() => ({
 	releases: [] as string[],
 	/** GitHub's status for a ref naming no commit (null: resolves). */
 	refStatus: null as number | null,
+	/** `listFiles` fails (GitHub unreachable). */
+	listFails: false,
+	/** Paths looked up with `listFiles`. */
+	listed: [] as string[],
 }));
 
 vi.mock("#/config/server.ts", async (importOriginal) => {
@@ -127,7 +131,22 @@ vi.mock("#/server/services/templates/github.ts", async (importOriginal) => {
 				),
 				skipped: [],
 			}),
-			listFiles: async () => new Set(tree().map((file) => file.path)),
+			listFiles: async (
+				_repo: string,
+				_tree: string,
+				_dir: string | undefined,
+				paths: string[],
+			) => {
+				state.listed.push(...paths);
+				if (state.listFails) {
+					const { coded } = await import("#/utils/error.ts");
+					throw new actual.GitHubError(
+						coded("GITHUB_REQUEST_FAILED", { detail: "offline" }),
+						0,
+					);
+				}
+				return new Set(tree().map((file) => file.path));
+			},
 		}),
 	};
 });
@@ -164,6 +183,8 @@ beforeEach(() => {
 	state.patchCompose = null;
 	state.resolved = [];
 	state.refStatus = null;
+	state.listFails = false;
+	state.listed = [];
 	state.releases = [
 		"v1.26.08",
 		"v1.26.07",
@@ -211,6 +232,31 @@ describe("supabase min_version (BUG-005)", () => {
 				domain: "app.example.org",
 			}),
 		).resolves.toMatchObject({ version: "v1.26.05" });
+	});
+
+	it("checks folder-named bind sources upstream, never failing on GitHub for them", async () => {
+		// Upstream mounts an extension-less `./data/seed` nothing writes.
+		state.patchCompose = (compose) => {
+			const model = parseYaml(compose) as {
+				services: Record<string, unknown>;
+			};
+			model.services.seeder = {
+				image: "alpine:3",
+				volumes: ["./data/seed:/seed"],
+			};
+			return stringifyYaml(model);
+		};
+		const render = () =>
+			dryRenderNewApp({ templateId: "supabase", appId: APP_ID });
+		// Looked up although not named like a file; not upstream: a folder.
+		await render();
+		expect(state.listed).toEqual(["data/seed"]);
+		// GitHub unreachable: the check is skipped with a warning.
+		state.listFails = true;
+		const rendered = await render();
+		expect(rendered?.warnings).toContainEqual(
+			expect.objectContaining({ code: "TEMPLATE_WARN_BIND_CHECK_SKIPPED" }),
+		);
 	});
 
 	it("renders the oldest offered version", async () => {

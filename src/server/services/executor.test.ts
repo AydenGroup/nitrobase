@@ -7,7 +7,9 @@ import {
 	managedWriteScript,
 	PATH_ESCAPE_EXIT,
 	shellQuote,
+	WRITE_SIZE_EXIT,
 	withRemoteTimeout,
+	writeManagedFile,
 } from "./executor";
 
 describe("assertManagedPath", () => {
@@ -66,6 +68,46 @@ describe("managed file scripts", () => {
 	it("both reject paths outside the root before generating a script", () => {
 		expect(() => managedWriteScript("/etc/passwd")).toThrow();
 		expect(() => managedReadScript("/etc/nitrobase/../shadow")).toThrow();
+	});
+
+	it("write script checks the written size before replacing the target", () => {
+		const script = managedWriteScript(
+			"/etc/nitrobase/apps/a/x.yml",
+			"0644",
+			12,
+		);
+		const lines = script.split("\n");
+		const check = lines.findIndex((line) => line.includes("-eq 12 ]"));
+		expect(check).toBeGreaterThan(lines.indexOf('cat > "$tmp"'));
+		expect(check).toBeLessThan(lines.indexOf('mv -fT -- "$tmp" "$target"'));
+		expect(lines[check]).toContain(`exit ${WRITE_SIZE_EXIT}`);
+		expect(managedWriteScript("/etc/nitrobase/apps/a/x.yml")).not.toContain(
+			"wc -c",
+		);
+		expect(() =>
+			managedWriteScript("/etc/nitrobase/apps/a/x.yml", "0644", -1),
+		).toThrow();
+	});
+
+	it("a short write fails with a coded error naming both sizes", async () => {
+		let script = "";
+		const exec = async (command: string) => {
+			script = command;
+			return {
+				stdout: "",
+				stderr: "written-bytes=0\n",
+				exitCode: WRITE_SIZE_EXIT,
+			};
+		};
+		await expect(
+			// A check mark: one character, three bytes.
+			writeManagedFile(exec, "ok ✓", "/etc/nitrobase/apps/a/x.yml"),
+		).rejects.toMatchObject({
+			code: "FILE_WRITE_INCOMPLETE",
+			params: { path: "/etc/nitrobase/apps/a/x.yml", expected: 6, actual: 0 },
+		});
+		// Bytes, not characters.
+		expect(script).toContain("-eq 6 ]");
 	});
 
 	it("quotes hostile file names", () => {

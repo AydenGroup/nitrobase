@@ -23,10 +23,30 @@ services:
     volumes:
       - event-data:/var/lib/clickhouse
       - event-logs:/var/log/clickhouse-server
-      - /etc/nitrobase/apps/plausible-0123abcd/clickhouse/logs.xml:/etc/clickhouse-server/config.d/logs.xml:ro
-      - /etc/nitrobase/apps/plausible-0123abcd/clickhouse/ipv4-only.xml:/etc/clickhouse-server/config.d/ipv4-only.xml:ro
-      - /etc/nitrobase/apps/plausible-0123abcd/clickhouse/low-resources.xml:/etc/clickhouse-server/config.d/low-resources.xml:ro
-      - /etc/nitrobase/apps/plausible-0123abcd/clickhouse/default-profile-low-resources-overrides.xml:/etc/clickhouse-server/users.d/default-profile-low-resources-overrides.xml:ro
+      - type: bind
+        source: /etc/nitrobase/apps/plausible-0123abcd/clickhouse/logs.xml
+        target: /etc/clickhouse-server/config.d/logs.xml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /etc/nitrobase/apps/plausible-0123abcd/clickhouse/ipv4-only.xml
+        target: /etc/clickhouse-server/config.d/ipv4-only.xml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /etc/nitrobase/apps/plausible-0123abcd/clickhouse/low-resources.xml
+        target: /etc/clickhouse-server/config.d/low-resources.xml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /etc/nitrobase/apps/plausible-0123abcd/clickhouse/default-profile-low-resources-overrides.xml
+        target: /etc/clickhouse-server/users.d/default-profile-low-resources-overrides.xml
+        read_only: true
+        bind:
+          create_host_path: false
     ulimits:
       nofile:
         soft: 262144

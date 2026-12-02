@@ -38,6 +38,15 @@ import {
 	downgradeRisk,
 } from "#/server/services/app-updates/policy.ts";
 import {
+	chmodFilesScript,
+	fileDigestsScript,
+	fileMtimesScript,
+	parseFileDigests,
+	parseFileMtimes,
+	planFileWrites,
+	staleFileBinds,
+} from "#/server/services/apps/bind-file-changes.ts";
+import {
 	type AppLocation,
 	appDataBindDirs,
 	appDataDirsScript,
@@ -54,16 +63,21 @@ import {
 	composeOomCommand,
 	composePrepareCommand,
 	composeRecreateServiceCommand,
+	composeRecreateServicesCommand,
 	composeRestartServicesCommand,
 	composeServiceCommand,
 	composeStatusCommand,
 	composeUpCommand,
 	emptyDirsAtFilesScript,
+	emptyDirsScript,
 	httpProbeCommand,
 	isHealthyStatus,
 	parseAppEnvProbe,
+	parseBindFileEmpty,
 	parseBindFileMissing,
 	parseBindFileWarnings,
+	parseCreatedBindDirs,
+	parseEmptyDirs,
 	parseImageList,
 	parseServiceStatus,
 	projectImagesCommand,
@@ -108,9 +122,10 @@ import {
 	formatPsqlError,
 	psqlCommand,
 } from "#/server/services/supabase/sql.ts";
-import type {
-	AppBindSource,
-	FileBinds,
+import {
+	type AppBindSource,
+	appBindSources,
+	type FileBinds,
 } from "#/server/services/templates/bind-sources.ts";
 import {
 	assertSafeCompose,
@@ -430,11 +445,29 @@ export async function uploadRendered(
 			}
 		}
 	}
-	for (const file of rendered.files) {
+	// Unchanged files are not rewritten: a new inode and mtime would mark
+	// the containers mounting them as stale (`bind-file-changes.ts`); their
+	// mode is still set.
+	const plan = await planRenderedWrites(
+		executor,
+		location,
+		rendered.files,
+		ctx,
+	);
+	for (const file of plan.write) {
 		await executor.upload(
 			file.content,
 			`${location.appRoot}/${file.path}`,
 			isSecretFile(file.path) ? "0600" : undefined,
+		);
+	}
+	if (plan.chmod.length > 0) {
+		await run(
+			executor,
+			ctx,
+			chmodFilesScript(location, plan.chmod),
+			"APP_CHMOD_FAILED",
+			{ quiet: true },
 		);
 	}
 	const chmod = chmodExecutableCommand(
@@ -463,6 +496,47 @@ export async function uploadRendered(
 		`${location.appRoot}/.env`,
 		"0600",
 	);
+}
+
+/** The mode the upload gives a rendered file (octal). */
+function renderedFileMode(file: RenderedTemplate["files"][number]): string {
+	if (file.executable) return "0755"; // chmodExecutableCommand
+	return isSecretFile(file.path) ? "0600" : "0644";
+}
+
+/**
+ * The rendered files to write (server copy missing or different) and the
+ * unchanged ones to chmod (`planFileWrites`), from one digest script. A
+ * failed read is a warning: every file is written.
+ */
+async function planRenderedWrites(
+	executor: Executor,
+	location: AppLocation,
+	files: RenderedTemplate["files"],
+	ctx: JobContext,
+): Promise<
+	ReturnType<typeof planFileWrites<RenderedTemplate["files"][number]>>
+> {
+	const all = { write: files, chmod: [] };
+	if (files.length === 0) return all;
+	const paths = files.map((file) => file.path);
+	try {
+		const output = await run(
+			executor,
+			ctx,
+			fileDigestsScript(location, paths),
+			"APP_FILES_PREPARE_FAILED",
+			{ quiet: true },
+		);
+		return planFileWrites(
+			files,
+			parseFileDigests(output, paths),
+			renderedFileMode,
+		);
+	} catch (error) {
+		logWarning(ctx, error);
+		return all;
+	}
 }
 
 function sameValues(
@@ -572,13 +646,14 @@ async function warnNewSecretsOverData(
 /**
  * Validate the compose model exactly as Docker will run it (interpolated
  * with the app's .env), then make sure no bind source goes through a symlink.
+ * Returns the bind sources the check created as empty folders (missing).
  */
 export async function verifyResolvedCompose(
 	executor: Executor,
 	location: AppLocation,
 	rendered: RenderedTemplate,
 	ctx: JobContext,
-): Promise<void> {
+): Promise<AppBindSource[]> {
 	ctx.event("deploy.validating");
 	const output = await run(
 		executor,
@@ -617,6 +692,10 @@ export async function verifyResolvedCompose(
 			path: bind?.path ?? missing,
 		});
 	}
+	const created = new Set(parseCreatedBindDirs(checked));
+	return appBindSources(rendered.composeModel, location.appRoot).filter(
+		(bind) => created.has(`${location.appRoot}/${bind.path}`),
+	);
 }
 
 /** The rendered file binds (none from renders that predate them). */
@@ -634,6 +713,9 @@ function fileBindExpectations(
 		list.map((bind) => `${location.appRoot}/${bind.path}`);
 	return {
 		files: absolute(binds.required),
+		nonEmptyFiles: absolute(
+			binds.required.filter((bind) => bind.empty === false),
+		),
 		namedFiles: absolute(binds.named),
 		after,
 	};
@@ -655,12 +737,23 @@ function bindAt(
 	);
 }
 
-/** TEMPLATE_BIND_SOURCE_MISSING for a failed bind check, if it is one. */
+/**
+ * TEMPLATE_BIND_SOURCE_MISSING (or _EMPTY) for a failed bind check, if it
+ * is one.
+ */
 function bindFileMissingError(
 	location: AppLocation,
 	binds: FileBinds,
 	stderr: string,
 ): AppError | null {
+	const empty = parseBindFileEmpty(stderr);
+	const emptyBind = empty ? bindAt(location, binds, empty) : null;
+	if (emptyBind) {
+		return new AppError("TEMPLATE_BIND_SOURCE_EMPTY", {
+			service: emptyBind.service,
+			path: emptyBind.path,
+		});
+	}
 	const missing = parseBindFileMissing(stderr);
 	const bind = missing ? bindAt(location, binds, missing) : null;
 	return bind
@@ -759,6 +852,8 @@ class FailureHints {
 	private readonly reads = new Map<string, number>();
 	private readonly found = new Map<string, ErrorInfo>();
 	private oomReads = 0;
+	/** Services whose created bind folders were read (once each). */
+	private readonly dirsChecked = new Set<string>();
 
 	constructor(
 		private readonly executor: Executor,
@@ -767,6 +862,8 @@ class FailureHints {
 		private readonly ctx: JobContext,
 		/** When the deploy started its containers (ms): older kills are stale. */
 		private readonly since: number,
+		/** Bind sources the deploy created as empty folders (missing). */
+		private readonly createdDirs: readonly AppBindSource[] = [],
 	) {}
 
 	/**
@@ -802,6 +899,52 @@ class FailureHints {
 			);
 			if (!hint) continue;
 			this.found.set(service, hint);
+			this.ctx.event("deploy.failure_hint", { hint: { $error: hint } });
+		}
+		await this.inspectCreatedDirs(statuses, looping);
+	}
+
+	/**
+	 * A failing service mounting a folder the deploy created for a missing
+	 * bind source, still empty: maybe a file it expects (nothing tells a
+	 * file from a folder without an upstream listing). Read once per
+	 * service.
+	 */
+	private async inspectCreatedDirs(
+		statuses: ServiceStatus[],
+		looping: string | undefined,
+	): Promise<void> {
+		if (this.createdDirs.length === 0) return;
+		const failing = new Set(
+			statuses.filter(isCrashing).map(({ service }) => service),
+		);
+		if (looping) failing.add(looping);
+		const suspects = this.createdDirs.filter(
+			(bind) =>
+				failing.has(bind.service) &&
+				!this.found.has(bind.service) &&
+				!this.dirsChecked.has(bind.service),
+		);
+		if (suspects.length === 0) return;
+		for (const bind of suspects) this.dirsChecked.add(bind.service);
+		const result = await this.executor
+			.exec(
+				emptyDirsScript(
+					suspects.map((bind) => `${this.location.appRoot}/${bind.path}`),
+				),
+				{ signal: this.ctx.signal },
+			)
+			.catch(() => null);
+		if (!result || result.exitCode !== 0) return;
+		const empty = new Set(parseEmptyDirs(result.stdout));
+		for (const bind of suspects) {
+			if (this.found.has(bind.service)) continue;
+			if (!empty.has(`${this.location.appRoot}/${bind.path}`)) continue;
+			const hint = coded("BIND_SOURCE_CREATED_EMPTY", {
+				service: bind.service,
+				path: bind.path,
+			});
+			this.found.set(bind.service, hint);
 			this.ctx.event("deploy.failure_hint", { hint: { $error: hint } });
 		}
 	}
@@ -871,6 +1014,8 @@ export async function waitUntilHealthy(
 	since: number = Date.now(),
 	/** Services left out of the samples (stopped on purpose, not by a crash). */
 	ignore: ReadonlySet<string> = new Set(),
+	/** Bind sources this deploy created as empty folders (failure hints). */
+	createdDirs: readonly AppBindSource[] = [],
 ): Promise<void> {
 	const config = getConfig();
 	const manifest = await getAppManifest(app);
@@ -879,7 +1024,14 @@ export async function waitUntilHealthy(
 		: config.APP_HEALTH_TIMEOUT_MS;
 	const deadline = Date.now() + timeoutMs;
 	let lastDetail: string | null = null;
-	const hints = new FailureHints(executor, location, manifest, ctx, since);
+	const hints = new FailureHints(
+		executor,
+		location,
+		manifest,
+		ctx,
+		since,
+		createdDirs,
+	);
 	const tracker = new ReadinessTracker({
 		restartLimit:
 			manifest.health?.restart_limit ?? config.APP_DEPLOY_RESTART_LIMIT,
@@ -1206,7 +1358,12 @@ export async function runDeploy(
 		touched = true;
 		ctx.setCancelState?.("app_partly_updated");
 		await uploadRendered(executor, location, rendered, ctx);
-		await verifyResolvedCompose(executor, location, rendered, ctx);
+		const createdDirs = await verifyResolvedCompose(
+			executor,
+			location,
+			rendered,
+			ctx,
+		);
 
 		ctx.event("deploy.pulling");
 		await withHeartbeat(
@@ -1252,8 +1409,21 @@ export async function runDeploy(
 			}
 			throw error;
 		}
-		const after = before && (await readIdentities(executor, location, ctx));
+		let after = before && (await readIdentities(executor, location, ctx));
 		await recheckBindSources(executor, location, ctx, rendered.fileBinds);
+		// Containers `up` left on an older single-file bind (changed by this
+		// deploy, or by an earlier one that failed before `up`).
+		const stale = await readStaleFileBinds(
+			executor,
+			location,
+			fileBindsOf(rendered).required,
+			after ?? (await readIdentities(executor, location, ctx)),
+			ctx,
+		);
+		if (await recreateForChangedFiles(executor, location, ctx, stale)) {
+			// Their dependents restart below, like after `up` (BUG-023).
+			after = before && (await readIdentities(executor, location, ctx));
+		}
 		await (await linksModule()).pruneLinkNetworks(
 			executor,
 			server.id,
@@ -1268,7 +1438,16 @@ export async function runDeploy(
 			ctx,
 			server,
 		);
-		await waitUntilHealthy(executor, location, rendered, app, ctx, upStartedAt);
+		await waitUntilHealthy(
+			executor,
+			location,
+			rendered,
+			app,
+			ctx,
+			upStartedAt,
+			undefined,
+			createdDirs,
+		);
 
 		// The new compose is live and ready: recorded before the dependents
 		// step, which only restarts services of this same version.
@@ -1313,6 +1492,67 @@ export async function runDeploy(
 	} finally {
 		executor?.close();
 	}
+}
+
+/**
+ * Running services reading an older version of a file they mount as a
+ * single file (see `bind-file-changes.ts`), read from the server: file
+ * mtimes against container start times. Unknown containers, or a failed
+ * read (a warning): none.
+ */
+async function readStaleFileBinds(
+	executor: Executor,
+	location: AppLocation,
+	binds: readonly AppBindSource[],
+	identities: ProjectIdentities | null,
+	ctx: JobContext,
+): Promise<{ services: string[]; files: string[] }> {
+	const none = { services: [], files: [] };
+	if (binds.length === 0 || !identities) return none;
+	const paths = [...new Set(binds.map((bind) => bind.path))];
+	try {
+		const output = await run(
+			executor,
+			ctx,
+			fileMtimesScript(location, paths),
+			"APP_FILES_PREPARE_FAILED",
+			{ quiet: true },
+		);
+		return staleFileBinds({
+			binds,
+			mtimes: parseFileMtimes(output, paths),
+			identities,
+		});
+	} catch (error) {
+		logWarning(ctx, error);
+		return none;
+	}
+}
+
+/**
+ * After `up`: recreate the `stale` services (their container still reads
+ * an older version of a file it mounts as a single file). Whether any was
+ * recreated.
+ */
+async function recreateForChangedFiles(
+	executor: Executor,
+	location: AppLocation,
+	ctx: JobContext,
+	stale: { services: string[]; files: string[] },
+): Promise<boolean> {
+	const { services, files } = stale;
+	if (services.length === 0) return false;
+	ctx.event("deploy.recreating_changed_files", {
+		services: { $list: services },
+		files: { $list: files },
+	});
+	await run(
+		executor,
+		ctx,
+		composeRecreateServicesCommand(location, services),
+		"COMPOSE_UP_FAILED",
+	);
+	return true;
 }
 
 /**
@@ -1432,12 +1672,29 @@ export async function refreshAppFiles(
 		await getAppServer(app),
 	);
 	await persistRenderedEnv(app.id, rendered);
-	await uploadRendered(executor, appLocation(app), rendered, ctx);
+	const location = appLocation(app);
+	await uploadRendered(executor, location, rendered, ctx);
 	await setStatus(app.id, { composeDeployed: rendered.compose });
 	ctx.event("deploy.files_refreshed", {
 		app: app.name,
 		count: rendered.linkNetworks.length,
 	});
+	// Not restarted (see above): a service mounting a changed file as a
+	// single file reads the old one until the next deploy recreates it.
+	const stale = await readStaleFileBinds(
+		executor,
+		location,
+		fileBindsOf(rendered).required,
+		await readIdentities(executor, location, ctx),
+		ctx,
+	);
+	if (stale.services.length > 0) {
+		ctx.event("deploy.files_stale", {
+			services: { $list: stale.services },
+			files: { $list: stale.files },
+		});
+		await setStatus(app.id, { needsRedeploy: true });
+	}
 }
 
 /** Log events and failure code of each service action. */

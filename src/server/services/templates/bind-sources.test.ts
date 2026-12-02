@@ -5,8 +5,8 @@ import {
 	assertBindSourcesFetched,
 	declaredDataPaths,
 	fileBindSources,
-	needsUpstreamListing,
 	unwrittenBindSources,
+	upstreamListingCandidates,
 } from "./bind-sources";
 
 vi.mock("@lingui/core/macro", () => ({
@@ -122,6 +122,22 @@ describe("bind sources in the app folder", () => {
 		});
 	});
 
+	it("tells rendered files with content from empty ones", () => {
+		const binds = fileBindSources({
+			composeModel: model,
+			appRoot: ROOT,
+			files: [
+				{ path: "mongo-init.js", content: Buffer.from("db.x();") },
+				{ path: "clickhouse-init.sh", content: Buffer.alloc(0) },
+			],
+			dataPaths: [],
+		});
+		expect(binds.required).toEqual([
+			{ service: "clickhouse", path: "clickhouse-init.sh", empty: true },
+			{ service: "mongodb", path: "mongo-init.js", empty: false },
+		]);
+	});
+
 	it("declared runtime data is neither a candidate nor checked", () => {
 		const unwritten = unwrittenBindSources({
 			composeModel: model,
@@ -148,20 +164,38 @@ describe("bind sources in the app folder", () => {
 		).not.toThrow();
 	});
 
-	it("lists upstream only when a candidate is named like a file", () => {
+	it("looks up every unwritten candidate, whatever its name", () => {
+		// `data/seed` may be a file upstream: the name cannot tell. Only
+		// names like files needed the listing before: the others are checked
+		// on a best-effort basis (never failing a render on GitHub).
 		expect(
-			needsUpstreamListing([
+			upstreamListingCandidates([
 				{ service: "db", path: "volumes/db/data" },
-				{ service: "db", path: "pb_data" },
+				{ service: "db", path: "data/seed" },
+				{ service: "ch", path: "clickhouse-init.sh" },
 			]),
-		).toBe(false);
-		expect(needsUpstreamListing([])).toBe(false);
-		expect(
-			needsUpstreamListing([
+		).toEqual({
+			required: [{ service: "ch", path: "clickhouse-init.sh" }],
+			bestEffort: [
 				{ service: "db", path: "volumes/db/data" },
-				{ service: "clickhouse", path: "clickhouse-init.sh" },
-			]),
-		).toBe(true);
+				{ service: "db", path: "data/seed" },
+			],
+		});
+		expect(upstreamListingCandidates([])).toEqual({
+			required: [],
+			bestEffort: [],
+		});
+		expect(() =>
+			assertBindSourcesFetched(
+				[{ service: "db", path: "data/seed" }],
+				new Set(["data/seed"]),
+			),
+		).toThrow(
+			expect.objectContaining({
+				code: "TEMPLATE_BIND_SOURCE_MISSING",
+				params: { service: "db", path: "data/seed" },
+			}),
+		);
 	});
 });
 

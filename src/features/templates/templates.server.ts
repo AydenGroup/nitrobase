@@ -18,8 +18,8 @@ import { currentInstanceId } from "#/server/services/instance-state.ts";
 import {
 	assertBindSourcesFetched,
 	declaredDataPaths,
-	needsUpstreamListing,
 	unwrittenBindSources,
+	upstreamListingCandidates,
 } from "#/server/services/templates/bind-sources.ts";
 import {
 	analyzeCustomCompose,
@@ -624,22 +624,36 @@ export async function renderTemplate(
 			? withUpstreamRefusals(version, renderFiles)
 			: renderFiles();
 		// A bind source upstream has as a file but that was not fetched
-		// would become an empty directory on the server: refused here. The
-		// listing is only fetched when a candidate is named like a file.
-		const unwritten = unwrittenBindSources({
-			...rendered,
-			dataPaths: declaredDataPaths(manifest),
-		});
-		if (source.path && needsUpstreamListing(unwritten)) {
-			assertBindSourcesFetched(
-				unwritten,
-				await client.listFiles(
-					repo,
-					commit.tree,
-					source.path === "." ? undefined : source.path,
-					unwritten.map((bind) => bind.path),
-				),
+		// would become an empty directory on the server: refused here.
+		// Every unwritten, undeclared candidate is checked (an extension-less
+		// `./data/seed` may be a file); the listing is cached and cheap.
+		const { required, bestEffort } = upstreamListingCandidates(
+			unwrittenBindSources({
+				...rendered,
+				dataPaths: declaredDataPaths(manifest),
+			}),
+		);
+		const listed = (candidates: typeof required) =>
+			client.listFiles(
+				repo,
+				commit.tree,
+				source.path === "." ? undefined : source.path,
+				candidates.map((bind) => bind.path),
 			);
+		if (source.path && required.length > 0) {
+			assertBindSourcesFetched(required, await listed(required));
+		}
+		if (source.path && bestEffort.length > 0) {
+			const upstream = await listed(bestEffort).catch((error) => {
+				if (!(error instanceof GitHubError)) throw error;
+				rendered.warnings.push(
+					coded("TEMPLATE_WARN_BIND_CHECK_SKIPPED", {
+						paths: { $list: bestEffort.map((bind) => bind.path) },
+					}),
+				);
+				return null;
+			});
+			if (upstream) assertBindSourcesFetched(bestEffort, upstream);
 		}
 		return rendered;
 	});

@@ -186,13 +186,26 @@ export function composeRecreateServiceCommand(
 	location: AppLocation,
 	service: string,
 ): string {
+	return composeRecreateServicesCommand(location, [service]);
+}
+
+/**
+ * Recreate exactly `services` (changed env or bind-mounted files), never
+ * the services they depend on; what depends on them is the caller's
+ * (`restart_dependents`).
+ */
+export function composeRecreateServicesCommand(
+	location: AppLocation,
+	services: readonly string[],
+): string {
+	if (services.length === 0) throw internalError("No service to recreate");
 	return composeLifecycleCommand(location, [
 		"up",
 		"-d",
 		"--no-deps",
 		"--no-build",
 		"--force-recreate",
-		q(assertServiceName(service)),
+		...services.map((service) => q(assertServiceName(service))),
 	]);
 }
 
@@ -498,12 +511,24 @@ const BIND_ESCAPE_EXIT = 98;
  */
 export const BIND_FILE_MISSING_EXIT = 97;
 const BIND_FILE_MISSING_MARKER = "bind-file-missing=";
+/**
+ * Same exit code, for a required file with content that is empty on the
+ * server (`BindFileExpectations.nonEmptyFiles`).
+ */
+const BIND_FILE_EMPTY_MARKER = "bind-file-empty=";
 /** Printed (stdout) before `up` for a file-named source that isn't a file yet. */
 const BIND_FILE_WARNING_MARKER = "bind-file-warning=";
+/** Printed (stdout) for each missing source the check created as a folder. */
+const BIND_DIR_CREATED_MARKER = "bind-dir-created=";
 
 export interface BindFileExpectations {
 	/** Absolute sources that must be regular files (rendered files). */
 	files?: string[];
+	/**
+	 * Among `files`, those rendered with content: they must not be empty
+	 * (a 0-byte file mounts fine, the app then reads nothing).
+	 */
+	nonEmptyFiles?: string[];
 	/**
 	 * Absolute sources named like files that nothing writes: never created
 	 * as directories; before `up` reported (warning) when missing or an
@@ -531,6 +556,7 @@ export function bindSourcesCheckScript(
 	const normalize = (list: string[] = []) =>
 		new Set(list.map((file) => path.posix.normalize(file)));
 	const required = normalize(expect.files);
+	const nonEmpty = normalize(expect.nonEmptyFiles);
 	const named = normalize(expect.namedFiles);
 	for (const source of [...new Set(sources)].sort()) {
 		const normalized = path.posix.normalize(source);
@@ -548,6 +574,11 @@ export function bindSourcesCheckScript(
 		);
 		if (required.has(normalized)) {
 			lines.push(`[ -f ${src} ] || ${missing}`);
+			if (nonEmpty.has(normalized)) {
+				lines.push(
+					`[ -s ${src} ] || { echo ${q(BIND_FILE_EMPTY_MARKER)}${src} >&2; exit ${BIND_FILE_MISSING_EXIT}; }`,
+				);
+			}
 		} else if (named.has(normalized)) {
 			lines.push(
 				expect.after
@@ -555,7 +586,9 @@ export function bindSourcesCheckScript(
 					: `if [ ! -e ${src} ] || { ${emptyDir}; }; then echo ${q(BIND_FILE_WARNING_MARKER)}${src}; fi`,
 			);
 		} else {
-			lines.push(`[ -e ${src} ] || mkdir -p -- ${src}`);
+			lines.push(
+				`[ -e ${src} ] || { mkdir -p -- ${src} && echo ${q(BIND_DIR_CREATED_MARKER)}${src}; }`,
+			);
 		}
 		// A named file may still be missing before `up` (Docker creates it).
 		const exists = named.has(normalized) ? `[ ! -e ${src} ] || ` : "";
@@ -572,6 +605,45 @@ export function parseBindFileMissing(stderr: string): string | null {
 		.split("\n")
 		.find((item) => item.startsWith(BIND_FILE_MISSING_MARKER));
 	return line ? line.slice(BIND_FILE_MISSING_MARKER.length).trim() : null;
+}
+
+/** The path a failed `bindSourcesCheckScript` reports as an empty file. */
+export function parseBindFileEmpty(stderr: string): string | null {
+	const line = stderr
+		.split("\n")
+		.find((item) => item.startsWith(BIND_FILE_EMPTY_MARKER));
+	return line ? line.slice(BIND_FILE_EMPTY_MARKER.length).trim() : null;
+}
+
+/** Folders a passing `bindSourcesCheckScript` created (missing sources). */
+export function parseCreatedBindDirs(stdout: string): string[] {
+	return stdout
+		.split("\n")
+		.filter((item) => item.startsWith(BIND_DIR_CREATED_MARKER))
+		.map((item) => item.slice(BIND_DIR_CREATED_MARKER.length).trim());
+}
+
+/**
+ * Prints `empty=<path>` for each of `dirs` (absolute) that is still an
+ * empty folder (never follows a symlink). A folder that cannot be listed
+ * (e.g. chowned 700 by the image, read by a non-root user) is not taken
+ * as empty. Never fails.
+ */
+export function emptyDirsScript(dirs: readonly string[]): string {
+	const lines = [...new Set(dirs)].sort().map((dir) => {
+		const p = q(dir);
+		return `if [ -d ${p} ] && [ ! -L ${p} ] && out=$(ls -A -- ${p} 2>/dev/null) && [ -z "$out" ]; then echo empty=${p}; fi`;
+	});
+	lines.push("true");
+	return lines.join("\n");
+}
+
+/** Folders `emptyDirsScript` found empty. */
+export function parseEmptyDirs(stdout: string): string[] {
+	return stdout
+		.split("\n")
+		.filter((item) => item.startsWith("empty="))
+		.map((item) => item.slice("empty=".length).trim());
 }
 
 /** Paths a passing `bindSourcesCheckScript` reports as not files yet. */

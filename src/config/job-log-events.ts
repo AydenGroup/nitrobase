@@ -193,6 +193,22 @@ export const jobLogEvents = {
 			id: "Restarting {services}: they depend on {changed}, which this deploy recreated or restarted...",
 		}),
 	),
+	"deploy.recreating_changed_files": info<{
+		services: CodedValue;
+		files: CodedValue;
+	}>(
+		msg({
+			id: "Recreating {services}: they mount {files} as single files, changed since they started (a running container keeps reading the old file)...",
+		}),
+	),
+	"deploy.files_stale": warning<{
+		services: CodedValue;
+		files: CodedValue;
+	}>(
+		msg({
+			id: "{services} keep reading the previous {files} (mounted as a single file) until they are recreated: redeploy the app to apply it.",
+		}),
+	),
 	"deploy.routes_updated": info<{ hosts: CodedValue }>(
 		msg({ id: "Routes updated: {hosts}" }),
 	),
