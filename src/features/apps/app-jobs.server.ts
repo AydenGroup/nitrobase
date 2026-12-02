@@ -38,11 +38,12 @@ import {
 	downgradeRisk,
 } from "#/server/services/app-updates/policy.ts";
 import {
+	chmodFilesScript,
 	fileDigestsScript,
 	fileMtimesScript,
-	filesToWrite,
 	parseFileDigests,
 	parseFileMtimes,
+	planFileWrites,
 	staleFileBinds,
 } from "#/server/services/apps/bind-file-changes.ts";
 import {
@@ -445,17 +446,28 @@ export async function uploadRendered(
 		}
 	}
 	// Unchanged files are not rewritten: a new inode and mtime would mark
-	// the containers mounting them as stale (`bind-file-changes.ts`).
-	for (const file of await renderedFilesToWrite(
+	// the containers mounting them as stale (`bind-file-changes.ts`); their
+	// mode is still set.
+	const plan = await planRenderedWrites(
 		executor,
 		location,
 		rendered.files,
 		ctx,
-	)) {
+	);
+	for (const file of plan.write) {
 		await executor.upload(
 			file.content,
 			`${location.appRoot}/${file.path}`,
 			isSecretFile(file.path) ? "0600" : undefined,
+		);
+	}
+	if (plan.chmod.length > 0) {
+		await run(
+			executor,
+			ctx,
+			chmodFilesScript(location, plan.chmod),
+			"APP_CHMOD_FAILED",
+			{ quiet: true },
 		);
 	}
 	const chmod = chmodExecutableCommand(
@@ -486,17 +498,27 @@ export async function uploadRendered(
 	);
 }
 
+/** The mode the upload gives a rendered file (octal). */
+function renderedFileMode(file: RenderedTemplate["files"][number]): string {
+	if (file.executable) return "0755"; // chmodExecutableCommand
+	return isSecretFile(file.path) ? "0600" : "0644";
+}
+
 /**
- * The rendered files whose server copy is missing or differs (one digest
- * script for all). A failed read is a warning: every file is written.
+ * The rendered files to write (server copy missing or different) and the
+ * unchanged ones to chmod (`planFileWrites`), from one digest script. A
+ * failed read is a warning: every file is written.
  */
-async function renderedFilesToWrite(
+async function planRenderedWrites(
 	executor: Executor,
 	location: AppLocation,
 	files: RenderedTemplate["files"],
 	ctx: JobContext,
-): Promise<RenderedTemplate["files"]> {
-	if (files.length === 0) return files;
+): Promise<
+	ReturnType<typeof planFileWrites<RenderedTemplate["files"][number]>>
+> {
+	const all = { write: files, chmod: [] };
+	if (files.length === 0) return all;
 	const paths = files.map((file) => file.path);
 	try {
 		const output = await run(
@@ -506,10 +528,14 @@ async function renderedFilesToWrite(
 			"APP_FILES_PREPARE_FAILED",
 			{ quiet: true },
 		);
-		return filesToWrite(files, parseFileDigests(output, paths));
+		return planFileWrites(
+			files,
+			parseFileDigests(output, paths),
+			renderedFileMode,
+		);
 	} catch (error) {
 		logWarning(ctx, error);
-		return files;
+		return all;
 	}
 }
 

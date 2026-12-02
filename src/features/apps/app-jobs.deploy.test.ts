@@ -58,6 +58,8 @@ const state = vi.hoisted(() => ({
 	clock: 100,
 	/** mtime (epoch s) of each uploaded file. */
 	mtimes: new Map<string, number>(),
+	/** Permission bits (octal, `644`) of each uploaded file. */
+	modes: new Map<string, string>(),
 	/** Paths uploaded, in order. */
 	uploads: [] as string[],
 	/** The bind check created `volumes/db/data` (missing before). */
@@ -194,10 +196,10 @@ const fakeExecutor = {
 			return ok(
 				current === undefined
 					? ""
-					: `0 ${createHash("sha256").update(current).digest("hex")}\n`,
+					: `0 ${createHash("sha256").update(current).digest("hex")} ${state.modes.get(`${APP_ROOT}/volumes/db/init.sql`) ?? "644"}\n`,
 			);
 		}
-		if (command.includes("stat -c %Y")) {
+		if (command.includes("stat -c %.9Y")) {
 			const mtime = state.mtimes.get(`${APP_ROOT}/volumes/db/init.sql`);
 			return ok(mtime === undefined ? "" : `0 ${mtime}\n`);
 		}
@@ -273,8 +275,9 @@ const fakeExecutor = {
 		if (command.includes(" logs ")) return ok(state.logs);
 		return ok();
 	},
-	async upload(content: string | Buffer, remotePath: string) {
+	async upload(content: string | Buffer, remotePath: string, mode?: string) {
 		state.files.set(remotePath, content.toString());
+		state.modes.set(remotePath, (mode ?? "0644").replace(/^0/, ""));
 		state.mtimes.set(remotePath, state.clock);
 		state.uploads.push(remotePath);
 	},
@@ -503,6 +506,7 @@ beforeEach(() => {
 	state.initSql = "";
 	state.clock = 100;
 	state.mtimes.clear();
+	state.modes.clear();
 	state.uploads = [];
 	state.dataCreated = false;
 	state.dataEmpty = false;
@@ -1651,6 +1655,19 @@ describe("a changed single-file bind recreates its services", () => {
 		expect(recreates()).toEqual([]);
 		// Files Nitrobase rewrites every time still are.
 		expect(state.uploads).toContain(`${APP_ROOT}/.env`);
+		expect(state.commands.some((c) => c.includes("chmod 0644"))).toBe(false);
+	});
+
+	it("still fixes the mode of a file it does not rewrite", async () => {
+		await deployed();
+		state.modes.set(INIT, "666");
+		state.identities = [ids("d1", 150)];
+		await runDeploy("app-1", "redeploy", undefined, ctx());
+		expect(state.uploads).not.toContain(INIT);
+		expect(
+			state.commands.some((c) => c.includes(`chmod 0644 -- '${INIT}'`)),
+		).toBe(true);
+		expect(recreates()).toEqual([]);
 	});
 
 	it("recreates db after up, then restarts what depends on it", async () => {
