@@ -66,12 +66,15 @@ import {
 	composeStatusCommand,
 	composeUpCommand,
 	emptyDirsAtFilesScript,
+	emptyDirsScript,
 	httpProbeCommand,
 	isHealthyStatus,
 	parseAppEnvProbe,
 	parseBindFileEmpty,
 	parseBindFileMissing,
 	parseBindFileWarnings,
+	parseCreatedBindDirs,
+	parseEmptyDirs,
 	parseImageList,
 	parseServiceStatus,
 	projectImagesCommand,
@@ -116,9 +119,10 @@ import {
 	formatPsqlError,
 	psqlCommand,
 } from "#/server/services/supabase/sql.ts";
-import type {
-	AppBindSource,
-	FileBinds,
+import {
+	type AppBindSource,
+	appBindSources,
+	type FileBinds,
 } from "#/server/services/templates/bind-sources.ts";
 import {
 	assertSafeCompose,
@@ -580,13 +584,14 @@ async function warnNewSecretsOverData(
 /**
  * Validate the compose model exactly as Docker will run it (interpolated
  * with the app's .env), then make sure no bind source goes through a symlink.
+ * Returns the bind sources the check created as empty folders (missing).
  */
 export async function verifyResolvedCompose(
 	executor: Executor,
 	location: AppLocation,
 	rendered: RenderedTemplate,
 	ctx: JobContext,
-): Promise<void> {
+): Promise<AppBindSource[]> {
 	ctx.event("deploy.validating");
 	const output = await run(
 		executor,
@@ -625,6 +630,10 @@ export async function verifyResolvedCompose(
 			path: bind?.path ?? missing,
 		});
 	}
+	const created = new Set(parseCreatedBindDirs(checked));
+	return appBindSources(rendered.composeModel, location.appRoot).filter(
+		(bind) => created.has(`${location.appRoot}/${bind.path}`),
+	);
 }
 
 /** The rendered file binds (none from renders that predate them). */
@@ -781,6 +790,8 @@ class FailureHints {
 	private readonly reads = new Map<string, number>();
 	private readonly found = new Map<string, ErrorInfo>();
 	private oomReads = 0;
+	/** Services whose created bind folders were read (once each). */
+	private readonly dirsChecked = new Set<string>();
 
 	constructor(
 		private readonly executor: Executor,
@@ -789,6 +800,8 @@ class FailureHints {
 		private readonly ctx: JobContext,
 		/** When the deploy started its containers (ms): older kills are stale. */
 		private readonly since: number,
+		/** Bind sources the deploy created as empty folders (missing). */
+		private readonly createdDirs: readonly AppBindSource[] = [],
 	) {}
 
 	/**
@@ -824,6 +837,52 @@ class FailureHints {
 			);
 			if (!hint) continue;
 			this.found.set(service, hint);
+			this.ctx.event("deploy.failure_hint", { hint: { $error: hint } });
+		}
+		await this.inspectCreatedDirs(statuses, looping);
+	}
+
+	/**
+	 * A failing service mounting a folder the deploy created for a missing
+	 * bind source, still empty: maybe a file it expects (nothing tells a
+	 * file from a folder without an upstream listing). Read once per
+	 * service.
+	 */
+	private async inspectCreatedDirs(
+		statuses: ServiceStatus[],
+		looping: string | undefined,
+	): Promise<void> {
+		if (this.createdDirs.length === 0) return;
+		const failing = new Set(
+			statuses.filter(isCrashing).map(({ service }) => service),
+		);
+		if (looping) failing.add(looping);
+		const suspects = this.createdDirs.filter(
+			(bind) =>
+				failing.has(bind.service) &&
+				!this.found.has(bind.service) &&
+				!this.dirsChecked.has(bind.service),
+		);
+		if (suspects.length === 0) return;
+		for (const bind of suspects) this.dirsChecked.add(bind.service);
+		const result = await this.executor
+			.exec(
+				emptyDirsScript(
+					suspects.map((bind) => `${this.location.appRoot}/${bind.path}`),
+				),
+				{ signal: this.ctx.signal },
+			)
+			.catch(() => null);
+		if (!result || result.exitCode !== 0) return;
+		const empty = new Set(parseEmptyDirs(result.stdout));
+		for (const bind of suspects) {
+			if (this.found.has(bind.service)) continue;
+			if (!empty.has(`${this.location.appRoot}/${bind.path}`)) continue;
+			const hint = coded("BIND_SOURCE_CREATED_EMPTY", {
+				service: bind.service,
+				path: bind.path,
+			});
+			this.found.set(bind.service, hint);
 			this.ctx.event("deploy.failure_hint", { hint: { $error: hint } });
 		}
 	}
@@ -893,6 +952,8 @@ export async function waitUntilHealthy(
 	since: number = Date.now(),
 	/** Services left out of the samples (stopped on purpose, not by a crash). */
 	ignore: ReadonlySet<string> = new Set(),
+	/** Bind sources this deploy created as empty folders (failure hints). */
+	createdDirs: readonly AppBindSource[] = [],
 ): Promise<void> {
 	const config = getConfig();
 	const manifest = await getAppManifest(app);
@@ -901,7 +962,14 @@ export async function waitUntilHealthy(
 		: config.APP_HEALTH_TIMEOUT_MS;
 	const deadline = Date.now() + timeoutMs;
 	let lastDetail: string | null = null;
-	const hints = new FailureHints(executor, location, manifest, ctx, since);
+	const hints = new FailureHints(
+		executor,
+		location,
+		manifest,
+		ctx,
+		since,
+		createdDirs,
+	);
 	const tracker = new ReadinessTracker({
 		restartLimit:
 			manifest.health?.restart_limit ?? config.APP_DEPLOY_RESTART_LIMIT,
@@ -1236,7 +1304,12 @@ export async function runDeploy(
 		touched = true;
 		ctx.setCancelState?.("app_partly_updated");
 		await uploadRendered(executor, location, rendered, ctx);
-		await verifyResolvedCompose(executor, location, rendered, ctx);
+		const createdDirs = await verifyResolvedCompose(
+			executor,
+			location,
+			rendered,
+			ctx,
+		);
 
 		ctx.event("deploy.pulling");
 		await withHeartbeat(
@@ -1310,7 +1383,16 @@ export async function runDeploy(
 			ctx,
 			server,
 		);
-		await waitUntilHealthy(executor, location, rendered, app, ctx, upStartedAt);
+		await waitUntilHealthy(
+			executor,
+			location,
+			rendered,
+			app,
+			ctx,
+			upStartedAt,
+			undefined,
+			createdDirs,
+		);
 
 		// The new compose is live and ready: recorded before the dependents
 		// step, which only restarts services of this same version.

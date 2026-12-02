@@ -54,6 +54,10 @@ const state = vi.hoisted(() => ({
 	failUp: false,
 	/** Rendered content of the bind-mounted `volumes/db/init.sql`. */
 	initSql: "",
+	/** The bind check created `volumes/db/data` (missing before). */
+	dataCreated: false,
+	/** `volumes/db/data` is still an empty folder. */
+	dataEmpty: false,
 	/** What the OOM inspect prints: `service<TAB>OOMKilled<TAB>memory bytes` rows. */
 	oomRows: "",
 	commands: [] as string[],
@@ -216,6 +220,12 @@ const fakeExecutor = {
 				stderr: `bind-file-missing=${APP_ROOT}/volumes/db/init.sql\n`,
 				exitCode: 97,
 			};
+		}
+		if (command.includes("bind-dir-created=") && state.dataCreated) {
+			return ok(`bind-dir-created=${APP_ROOT}/volumes/db/data\n`);
+		}
+		if (command.includes("echo empty=")) {
+			return ok(state.dataEmpty ? `empty=${APP_ROOT}/volumes/db/data\n` : "");
 		}
 		if (command.includes(" pull") && state.failPull) {
 			return { stdout: "", stderr: "pull failed", exitCode: 1 };
@@ -478,6 +488,8 @@ beforeEach(() => {
 	state.configPresent = false;
 	state.failUp = false;
 	state.initSql = "";
+	state.dataCreated = false;
+	state.dataEmpty = false;
 	state.oomRows = "";
 	state.commands = [];
 	state.inputs = [];
@@ -692,6 +704,49 @@ describe("readiness hints from known failure signatures", () => {
 		expect(state.row.lastErrorCode).toBe("APP_READY_TIMEOUT");
 		const reads = state.commands.filter((c) => c.includes(" logs "));
 		expect(reads.length).toBeLessThanOrEqual(5);
+	});
+});
+
+describe("a crash-looping service on a bind folder the deploy created", () => {
+	const hint = {
+		$error: {
+			code: "BIND_SOURCE_CREATED_EMPTY",
+			params: { service: "db", path: "volumes/db/data" },
+			text: null,
+		},
+	};
+
+	it("names the folder while it is still empty", async () => {
+		state.ps = "db\trestarting\t1\t0\t\n";
+		state.timeoutMs = 20;
+		state.dataCreated = true;
+		state.dataEmpty = true;
+		const outcome = await runDeploy("app-1", "deploy", undefined, ctx());
+		expect(outcome.success).toBe(false);
+		expect(state.events).toContainEqual({
+			code: "deploy.failure_hint",
+			params: { hint },
+		});
+		expect(state.row.lastErrorCode).toBe("APP_NOT_READY_HINT");
+		// Read once per service, however long the wait.
+		expect(
+			state.commands.filter((c) => c.includes("echo empty=")),
+		).toHaveLength(1);
+	});
+
+	it("says nothing once the app filled it, or when it was there before", async () => {
+		state.ps = "db\trestarting\t1\t0\t\n";
+		state.timeoutMs = 20;
+		state.dataCreated = true;
+		await runDeploy("app-1", "deploy", undefined, ctx());
+		expect(codes()).not.toContain("deploy.failure_hint");
+
+		state.dataCreated = false;
+		state.dataEmpty = true;
+		state.commands = [];
+		await runDeploy("app-1", "deploy", undefined, ctx());
+		expect(codes()).not.toContain("deploy.failure_hint");
+		expect(state.commands.some((c) => c.includes("echo empty="))).toBe(false);
 	});
 });
 

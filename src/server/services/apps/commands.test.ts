@@ -35,6 +35,7 @@ import {
 	connectNetworkCommand,
 	containerShellCommand,
 	emptyDirsAtFilesScript,
+	emptyDirsScript,
 	httpProbeCommand,
 	isHealthyStatus,
 	orphanScanScript,
@@ -42,6 +43,8 @@ import {
 	parseBindFileEmpty,
 	parseBindFileMissing,
 	parseBindFileWarnings,
+	parseCreatedBindDirs,
+	parseEmptyDirs,
 	parseImageList,
 	parseOrphanScan,
 	parseServiceStatus,
@@ -244,7 +247,7 @@ describe("bind source check", () => {
 		expect(script.split("\n")).toEqual([
 			"set -e",
 			`[ "$(realpath -m -- '/etc/nitrobase/apps/pocketbase-1a2b3c4d/pb_data')" = '/etc/nitrobase/apps/pocketbase-1a2b3c4d/pb_data' ] || { echo "Bind source is a symlink: "'/etc/nitrobase/apps/pocketbase-1a2b3c4d/pb_data' >&2; exit 98; }`,
-			"[ -e '/etc/nitrobase/apps/pocketbase-1a2b3c4d/pb_data' ] || mkdir -p -- '/etc/nitrobase/apps/pocketbase-1a2b3c4d/pb_data'",
+			"[ -e '/etc/nitrobase/apps/pocketbase-1a2b3c4d/pb_data' ] || { mkdir -p -- '/etc/nitrobase/apps/pocketbase-1a2b3c4d/pb_data' && echo 'bind-dir-created=''/etc/nitrobase/apps/pocketbase-1a2b3c4d/pb_data'; }",
 			`[ "$(realpath -e -- '/etc/nitrobase/apps/pocketbase-1a2b3c4d/pb_data')" = '/etc/nitrobase/apps/pocketbase-1a2b3c4d/pb_data' ] || { echo "Bind source is a symlink: "'/etc/nitrobase/apps/pocketbase-1a2b3c4d/pb_data' >&2; exit 98; }`,
 		]);
 	});
@@ -325,8 +328,17 @@ describe("bind source check", () => {
 			// ...so the file can be written, and the check passes; the data
 			// folder is created empty as before.
 			writeFileSync(init, "#!/bin/bash\n");
-			expect(sh(check).code).toBe(0);
+			const created = sh(check);
+			expect(created.code).toBe(0);
 			expect(statSync(data).isDirectory()).toBe(true);
+			// Reported once: the next check finds it there.
+			expect(parseCreatedBindDirs(created.out)).toEqual([data]);
+			expect(parseCreatedBindDirs(sh(check).out)).toEqual([]);
+			expect(parseEmptyDirs(sh(emptyDirsScript([data, init])).out)).toEqual([
+				data,
+			]);
+			writeFileSync(path.join(data, "PG_VERSION"), "17");
+			expect(parseEmptyDirs(sh(emptyDirsScript([data])).out)).toEqual([]);
 			// A file rendered with content must not be empty on the server; a
 			// legitimately empty one (a placeholder) passes.
 			const strict = bindSourcesCheckScript(app, [init], {

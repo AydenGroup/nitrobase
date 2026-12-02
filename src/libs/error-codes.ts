@@ -342,6 +342,7 @@ export interface ErrorParamsMap
 	TEMPLATE_REWRITE_VALUE_INVALID: { name: string };
 	SERVICE_JSR_UNREACHABLE: { service: string; package: string };
 	SERVICE_OOM_KILLED: { service: string; limitMb: number };
+	BIND_SOURCE_CREATED_EMPTY: { service: string; path: string };
 	SERVICE_JSR_UNREACHABLE_MIRROR: {
 		service: string;
 		package: string;
@@ -1730,6 +1731,9 @@ export const errorCodes = {
 	}),
 	SERVICE_OOM_KILLED: msg({
 		id: "{service} was killed for lack of memory (limit {limitMb} MiB). Raise its memory limit in Settings, Resource limits, and redeploy.",
+	}),
+	BIND_SOURCE_CREATED_EMPTY: msg({
+		id: "{service} mounts {path} from the app folder, which did not exist: an empty folder was created there. If {service} expects a file at {path}, put the file in the app folder and deploy again.",
 	}),
 	APP_NOT_READY_HINT: msg({
 		id: "Not every service became ready ({status}). {hint}",
