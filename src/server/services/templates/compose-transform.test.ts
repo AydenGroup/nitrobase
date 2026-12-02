@@ -728,3 +728,69 @@ services:
 		).toThrow(new RegExp(`managed by ${APP_NAME}`));
 	});
 });
+
+describe("binds of rendered files", () => {
+	const ROOT = "/etc/nitrobase/apps/demo-1a2b3c4d";
+	const yaml = `
+services:
+  db:
+    image: postgres
+    volumes:
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro,Z,rprivate
+      - ./conf/pg.conf:/etc/pg.conf
+      - ./odd.conf:/odd.conf:ro,nocopy
+      - ./data:/var/lib/postgresql/data:Z
+      - type: bind
+        source: ./hba.conf
+        target: /etc/hba.conf
+        read_only: true
+        bind:
+          propagation: rshared
+      - pgdata:/pg
+volumes:
+  pgdata: {}
+`;
+	const rendered = ["init.sql", "conf/pg.conf", "odd.conf", "hba.conf"];
+	const local = (overrides: Partial<ComposeTransformContext> = {}) =>
+		ctx({ proxiedServices: [], ...overrides });
+
+	it("are refused by Docker when missing, keeping their options", () => {
+		const { services } = run(yaml, local({ renderedFiles: rendered }));
+		const [init, conf, odd, data, hba, named] = services.db.volumes;
+		expect(init).toEqual({
+			type: "bind",
+			source: `${ROOT}/init.sql`,
+			target: "/docker-entrypoint-initdb.d/init.sql",
+			read_only: true,
+			bind: { selinux: "Z", propagation: "rprivate", create_host_path: false },
+		});
+		expect(conf).toEqual({
+			type: "bind",
+			source: `${ROOT}/conf/pg.conf`,
+			target: "/etc/pg.conf",
+			bind: { create_host_path: false },
+		});
+		expect(hba).toEqual({
+			type: "bind",
+			source: `${ROOT}/hba.conf`,
+			target: "/etc/hba.conf",
+			read_only: true,
+			bind: { propagation: "rshared", create_host_path: false },
+		});
+		// An option long syntax has no place for: left as it was.
+		expect(odd).toBe(`${ROOT}/odd.conf:/odd.conf:ro,nocopy`);
+		// Not rendered (data) and named volumes: unchanged.
+		expect(data).toBe(`${ROOT}/data:/var/lib/postgresql/data:Z`);
+		expect(named).toBe("pgdata:/pg");
+	});
+
+	it("are left alone without rendered files, and pass the policy", () => {
+		expect(run(yaml, local()).services.db.volumes[0]).toBe(
+			`${ROOT}/init.sql:/docker-entrypoint-initdb.d/init.sql:ro,Z,rprivate`,
+		);
+		const result = transformCompose(yaml, local({ renderedFiles: rendered }));
+		expect(() =>
+			assertSafeCompose(result.compose, local(), "raw"),
+		).not.toThrow();
+	});
+});

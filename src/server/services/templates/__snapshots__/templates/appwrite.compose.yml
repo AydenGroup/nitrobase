@@ -702,8 +702,18 @@ services:
     volumes:
       - appwrite-mongodb:/data/db
       - appwrite-mongodb-keyfile:/data/keyfile
-      - /etc/nitrobase/apps/appwrite-0123abcd/mongo-init.js:/mongo-init.js:ro
-      - /etc/nitrobase/apps/appwrite-0123abcd/mongo-entrypoint.sh:/mongo-entrypoint.sh:ro
+      - type: bind
+        source: /etc/nitrobase/apps/appwrite-0123abcd/mongo-init.js
+        target: /mongo-init.js
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /etc/nitrobase/apps/appwrite-0123abcd/mongo-entrypoint.sh
+        target: /mongo-entrypoint.sh
+        read_only: true
+        bind:
+          create_host_path: false
     environment:
       - MONGO_INITDB_ROOT_USERNAME=root
       - MONGO_INITDB_ROOT_PASSWORD=${_APP_DB_ROOT_PASS}
