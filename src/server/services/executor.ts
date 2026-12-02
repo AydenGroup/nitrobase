@@ -120,17 +120,44 @@ export function clampTerminalSize(options: { cols?: number; rows?: number }) {
 export const PATH_ESCAPE_EXIT = 97;
 
 /**
+ * Exit code of the write script when the written file does not hold the
+ * expected byte count. Its stderr holds `WRITE_SIZE_MARKER<bytes>`.
+ */
+export const WRITE_SIZE_EXIT = 96;
+const WRITE_SIZE_MARKER = "written-bytes=";
+
+/**
  * Shell script (GNU coreutils) that writes stdin to `target` without ever
  * following symlinks out of /etc/nitrobase:
  * - every existing component of the parent dir must be a real directory
  *   (`realpath -m` of the dir must equal the dir) before `mkdir -p`;
  * - content goes to a temp file in the same dir, then `mv -T` replaces the
- *   target entry itself (a symlink at the target is replaced, not followed).
+ *   target entry itself (a symlink at the target is replaced, not followed);
+ * - with `expectedBytes`, the temp file must hold exactly that many bytes
+ *   before it replaces the target (a truncated write never lands).
  */
-export function managedWriteScript(target: string, mode = "0644"): string {
+export function managedWriteScript(
+	target: string,
+	mode = "0644",
+	expectedBytes?: number,
+): string {
 	const path = assertManagedPath(target);
 	const dir = path.slice(0, path.lastIndexOf("/"));
 	const q = shellQuote;
+	if (
+		expectedBytes !== undefined &&
+		(!Number.isSafeInteger(expectedBytes) || expectedBytes < 0)
+	) {
+		throw internalError("Invalid expected file size");
+	}
+	// `$((...))`: `wc -c` pads its count on some systems.
+	const sizeCheck =
+		expectedBytes === undefined
+			? []
+			: [
+					'size=$(($(wc -c < "$tmp")))',
+					`[ "$size" -eq ${expectedBytes} ] || { echo "${WRITE_SIZE_MARKER}$size" >&2; exit ${WRITE_SIZE_EXIT}; }`,
+				];
 	return [
 		"set -e",
 		`dir=${q(dir)}`,
@@ -142,6 +169,7 @@ export function managedWriteScript(target: string, mode = "0644"): string {
 		`tmp=$(mktemp -- "$dir/${hiddenFileName("upload")}.XXXXXX")`,
 		"trap 'rm -f -- \"$tmp\"' EXIT",
 		'cat > "$tmp"',
+		...sizeCheck,
 		`chmod ${mode} -- "$tmp"`,
 		'mv -fT -- "$tmp" "$target"',
 		"trap - EXIT",
@@ -166,6 +194,12 @@ export function managedReadScript(target: string): string {
 
 type ExecFn = (command: string, options?: ExecOptions) => Promise<ExecResult>;
 
+/**
+ * Write `content` to `target` (`managedWriteScript`), verified to hold
+ * exactly its byte count on the server. What the content is was checked
+ * before: files fetched from upstream against their git blob SHA and size
+ * (`templates/github.ts`), so only the transfer is checked here.
+ */
 export async function writeManagedFile(
 	exec: ExecFn,
 	content: string | Buffer,
@@ -175,9 +209,22 @@ export async function writeManagedFile(
 	if (mode !== undefined && !/^0?[0-7]{3}$/.test(mode)) {
 		throw internalError(`Invalid file mode ${mode}`);
 	}
-	const result = await exec(managedWriteScript(target, mode), {
+	const expected = Buffer.byteLength(content);
+	const result = await exec(managedWriteScript(target, mode, expected), {
 		input: content,
 	});
+	if (result.exitCode === WRITE_SIZE_EXIT) {
+		const line = result.stderr
+			.split("\n")
+			.find((item) => item.startsWith(WRITE_SIZE_MARKER));
+		if (line) {
+			throw new AppError("FILE_WRITE_INCOMPLETE", {
+				path: target,
+				expected,
+				actual: Number(line.slice(WRITE_SIZE_MARKER.length).trim()),
+			});
+		}
+	}
 	if (result.exitCode !== 0) {
 		throw new AppError("FILE_WRITE_FAILED", {
 			path: target,

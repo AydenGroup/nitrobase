@@ -39,6 +39,7 @@ import {
 	isHealthyStatus,
 	orphanScanScript,
 	parseAppEnvProbe,
+	parseBindFileEmpty,
 	parseBindFileMissing,
 	parseBindFileWarnings,
 	parseImageList,
@@ -326,6 +327,20 @@ describe("bind source check", () => {
 			writeFileSync(init, "#!/bin/bash\n");
 			expect(sh(check).code).toBe(0);
 			expect(statSync(data).isDirectory()).toBe(true);
+			// A file rendered with content must not be empty on the server; a
+			// legitimately empty one (a placeholder) passes.
+			const strict = bindSourcesCheckScript(app, [init], {
+				files: [init],
+				nonEmptyFiles: [init],
+			});
+			expect(sh(strict).code).toBe(0);
+			writeFileSync(init, "");
+			const empty = sh(strict);
+			expect(empty.code).toBe(97);
+			expect(parseBindFileEmpty(empty.out)).toBe(init);
+			expect(parseBindFileMissing(empty.out)).toBeNull();
+			expect(sh(check).code).toBe(0);
+			writeFileSync(init, "#!/bin/bash\n");
 			// A non-empty folder is never removed.
 			const conf = path.join(app.appRoot, "conf.xml");
 			mkdirSync(conf);

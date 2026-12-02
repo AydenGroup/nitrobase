@@ -330,6 +330,7 @@ export interface ErrorParamsMap
 	TEMPLATE_RESERVED_FILES: { files: CodedValue };
 	TEMPLATE_FILE_MISSING: { file: string };
 	TEMPLATE_BIND_SOURCE_MISSING: { service: string; path: string };
+	TEMPLATE_BIND_SOURCE_EMPTY: { service: string; path: string };
 	TEMPLATE_PORT_UNKNOWN: { port: string };
 	TEMPLATE_WARN_UPSTREAM_RESERVED: { name: string };
 	TEMPLATE_WARN_VARIABLE_RESERVED: { name: string };
@@ -536,6 +537,7 @@ export interface ErrorParamsMap
 	SSH_CONNECTION_LOST: Record<never, never>;
 	COMMAND_TIMEOUT: { duration: CodedValue };
 	FILE_WRITE_FAILED: { path: string; detail: string };
+	FILE_WRITE_INCOMPLETE: { path: string; expected: number; actual: number };
 	FILE_READ_FAILED: { path: string; detail: string };
 	SSH_MANAGED_KEY_LOGIN_FAILED: { reason: CodedValue };
 	SERVER_CREDENTIALS_REQUIRED: Record<never, never>;
@@ -1690,6 +1692,9 @@ export const errorCodes = {
 	TEMPLATE_BIND_SOURCE_MISSING: msg({
 		id: "{service} mounts {path} from the app folder as a file, but there is no such file: Docker creates an empty folder in its place. Add the file to the template (source.include) or create it in the app folder; if the app creates it itself at runtime, declare the path as runtime data (template data_binds, or the custom compose app's runtime data paths).",
 	}),
+	TEMPLATE_BIND_SOURCE_EMPTY: msg({
+		id: "{service} mounts {path} from the app folder as a file, but the file is empty on the server although the deploy wrote it with content. Check the server's free disk space, then deploy again.",
+	}),
 	TEMPLATE_PORT_UNKNOWN: msg({
 		id: "Unknown port {port}.",
 	}),
@@ -2280,6 +2285,9 @@ export const errorCodes = {
 	}),
 	FILE_WRITE_FAILED: msg({
 		id: "Could not write {path}.",
+	}),
+	FILE_WRITE_INCOMPLETE: msg({
+		id: "{path} was not written completely: {actual} of {expected} bytes reached the server. Check its free disk space, then try again.",
 	}),
 	FILE_READ_FAILED: msg({
 		id: "Could not read {path}.",

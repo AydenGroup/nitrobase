@@ -122,6 +122,22 @@ describe("bind sources in the app folder", () => {
 		});
 	});
 
+	it("tells rendered files with content from empty ones", () => {
+		const binds = fileBindSources({
+			composeModel: model,
+			appRoot: ROOT,
+			files: [
+				{ path: "mongo-init.js", content: Buffer.from("db.x();") },
+				{ path: "clickhouse-init.sh", content: Buffer.alloc(0) },
+			],
+			dataPaths: [],
+		});
+		expect(binds.required).toEqual([
+			{ service: "clickhouse", path: "clickhouse-init.sh", empty: true },
+			{ service: "mongodb", path: "mongo-init.js", empty: false },
+		]);
+	});
+
 	it("declared runtime data is neither a candidate nor checked", () => {
 		const unwritten = unwrittenBindSources({
 			composeModel: model,

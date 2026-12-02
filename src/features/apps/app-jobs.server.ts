@@ -62,6 +62,7 @@ import {
 	httpProbeCommand,
 	isHealthyStatus,
 	parseAppEnvProbe,
+	parseBindFileEmpty,
 	parseBindFileMissing,
 	parseBindFileWarnings,
 	parseImageList,
@@ -634,6 +635,9 @@ function fileBindExpectations(
 		list.map((bind) => `${location.appRoot}/${bind.path}`);
 	return {
 		files: absolute(binds.required),
+		nonEmptyFiles: absolute(
+			binds.required.filter((bind) => bind.empty === false),
+		),
 		namedFiles: absolute(binds.named),
 		after,
 	};
@@ -655,12 +659,23 @@ function bindAt(
 	);
 }
 
-/** TEMPLATE_BIND_SOURCE_MISSING for a failed bind check, if it is one. */
+/**
+ * TEMPLATE_BIND_SOURCE_MISSING (or _EMPTY) for a failed bind check, if it
+ * is one.
+ */
 function bindFileMissingError(
 	location: AppLocation,
 	binds: FileBinds,
 	stderr: string,
 ): AppError | null {
+	const empty = parseBindFileEmpty(stderr);
+	const emptyBind = empty ? bindAt(location, binds, empty) : null;
+	if (emptyBind) {
+		return new AppError("TEMPLATE_BIND_SOURCE_EMPTY", {
+			service: emptyBind.service,
+			path: emptyBind.path,
+		});
+	}
 	const missing = parseBindFileMissing(stderr);
 	const bind = missing ? bindAt(location, binds, missing) : null;
 	return bind

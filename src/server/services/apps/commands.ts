@@ -498,12 +498,22 @@ const BIND_ESCAPE_EXIT = 98;
  */
 export const BIND_FILE_MISSING_EXIT = 97;
 const BIND_FILE_MISSING_MARKER = "bind-file-missing=";
+/**
+ * Same exit code, for a required file with content that is empty on the
+ * server (`BindFileExpectations.nonEmptyFiles`).
+ */
+const BIND_FILE_EMPTY_MARKER = "bind-file-empty=";
 /** Printed (stdout) before `up` for a file-named source that isn't a file yet. */
 const BIND_FILE_WARNING_MARKER = "bind-file-warning=";
 
 export interface BindFileExpectations {
 	/** Absolute sources that must be regular files (rendered files). */
 	files?: string[];
+	/**
+	 * Among `files`, those rendered with content: they must not be empty
+	 * (a 0-byte file mounts fine, the app then reads nothing).
+	 */
+	nonEmptyFiles?: string[];
 	/**
 	 * Absolute sources named like files that nothing writes: never created
 	 * as directories; before `up` reported (warning) when missing or an
@@ -531,6 +541,7 @@ export function bindSourcesCheckScript(
 	const normalize = (list: string[] = []) =>
 		new Set(list.map((file) => path.posix.normalize(file)));
 	const required = normalize(expect.files);
+	const nonEmpty = normalize(expect.nonEmptyFiles);
 	const named = normalize(expect.namedFiles);
 	for (const source of [...new Set(sources)].sort()) {
 		const normalized = path.posix.normalize(source);
@@ -548,6 +559,11 @@ export function bindSourcesCheckScript(
 		);
 		if (required.has(normalized)) {
 			lines.push(`[ -f ${src} ] || ${missing}`);
+			if (nonEmpty.has(normalized)) {
+				lines.push(
+					`[ -s ${src} ] || { echo ${q(BIND_FILE_EMPTY_MARKER)}${src} >&2; exit ${BIND_FILE_MISSING_EXIT}; }`,
+				);
+			}
 		} else if (named.has(normalized)) {
 			lines.push(
 				expect.after
@@ -572,6 +588,14 @@ export function parseBindFileMissing(stderr: string): string | null {
 		.split("\n")
 		.find((item) => item.startsWith(BIND_FILE_MISSING_MARKER));
 	return line ? line.slice(BIND_FILE_MISSING_MARKER.length).trim() : null;
+}
+
+/** The path a failed `bindSourcesCheckScript` reports as an empty file. */
+export function parseBindFileEmpty(stderr: string): string | null {
+	const line = stderr
+		.split("\n")
+		.find((item) => item.startsWith(BIND_FILE_EMPTY_MARKER));
+	return line ? line.slice(BIND_FILE_EMPTY_MARKER.length).trim() : null;
 }
 
 /** Paths a passing `bindSourcesCheckScript` reports as not files yet. */

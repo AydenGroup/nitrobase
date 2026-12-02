@@ -143,9 +143,19 @@ export function assertBindSourcesFetched(
 	}
 }
 
+/** A rendered file that is a bind source. */
+export interface RenderedFileBind extends AppBindSource {
+	/**
+	 * Whether its rendered content is empty: a file with content must not
+	 * be empty on the server either (a legitimately empty upstream file,
+	 * e.g. a placeholder, stays allowed). Unknown: only checked a file.
+	 */
+	empty?: boolean;
+}
+
 export interface FileBinds {
 	/** Rendered files that are bind sources: must be files (hard). */
-	required: AppBindSource[];
+	required: RenderedFileBind[];
 	/**
 	 * Unwritten, undeclared bind sources named like files: warned about
 	 * before `up`, failed after `up` if still an empty directory (soft).
@@ -157,18 +167,24 @@ export interface FileBinds {
 export function fileBindSources(input: {
 	composeModel: Record<string, unknown>;
 	appRoot: string;
-	files: { path: string }[];
+	files: { path: string; content?: Buffer | string }[];
 	/** App-relative runtime data the template declares (`declaredDataPaths`). */
 	dataPaths: string[];
 }): FileBinds {
-	const written = new Set(input.files.map((file) => file.path));
+	const contents = new Map(
+		input.files.map((file) => [file.path, file.content]),
+	);
+	const written = new Set(contents.keys());
 	const dataPaths = input.dataPaths.map(normalized);
-	const required: AppBindSource[] = [];
+	const required: RenderedFileBind[] = [];
 	const named: AppBindSource[] = [];
 	for (const bind of appBindSources(input.composeModel, input.appRoot)) {
 		if (RESERVED_APP_ENTRIES.has(bind.path.split("/")[0])) continue;
 		if (written.has(bind.path)) {
-			required.push(bind);
+			const content = contents.get(bind.path);
+			required.push(
+				content === undefined ? bind : { ...bind, empty: content.length === 0 },
+			);
 			continue;
 		}
 		if ([...written].some((file) => within(bind.path, file))) continue;
