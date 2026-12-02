@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
@@ -52,6 +52,8 @@ const state = vi.hoisted(() => ({
 	configPresent: false,
 	/** `docker compose up` fails (a dependency is unhealthy). */
 	failUp: false,
+	/** Rendered content of the bind-mounted `volumes/db/init.sql`. */
+	initSql: "",
 	/** What the OOM inspect prints: `service<TAB>OOMKilled<TAB>memory bytes` rows. */
 	oomRows: "",
 	commands: [] as string[],
@@ -175,6 +177,14 @@ const fakeExecutor = {
 						},
 					},
 				}),
+			);
+		}
+		if (command.includes("sha256sum")) {
+			const current = state.files.get(`${APP_ROOT}/volumes/db/init.sql`);
+			return ok(
+				current === undefined
+					? ""
+					: `0 ${createHash("sha256").update(current).digest("hex")}\n`,
 			);
 		}
 		if (command.includes("rmdir --")) {
@@ -353,7 +363,9 @@ vi.mock("#/features/templates/templates.server.ts", async () => {
 				commitSha: "a".repeat(40),
 				compose: "services: {}\n",
 				values,
-				files: [{ path: "volumes/db/init.sql", content: Buffer.from("") }],
+				files: [
+					{ path: "volumes/db/init.sql", content: Buffer.from(state.initSql) },
+				],
 				warnings: [],
 				composeModel: {
 					services: {
@@ -465,6 +477,7 @@ beforeEach(() => {
 	state.namedConfig = false;
 	state.configPresent = false;
 	state.failUp = false;
+	state.initSql = "";
 	state.oomRows = "";
 	state.commands = [];
 	state.inputs = [];
@@ -1530,5 +1543,78 @@ describe("dependents of a service up recreated restart (BUG-023)", () => {
 			});
 			expect(codes()).not.toContain("app.env_updated");
 		});
+	});
+});
+
+describe("a changed single-file bind recreates its services", () => {
+	/** `composeIdentityCommand` output: db's `id@startedAt`, api unchanged. */
+	const ids = (db: string) => {
+		const [id, startedAt] = db.split("@");
+		return `db\t${id}\t${startedAt}\trunning\napi\ta1\tt0\trunning`;
+	};
+	const recreates = () =>
+		state.commands.filter((command) => command.includes("--force-recreate"));
+
+	beforeEach(() => {
+		state.withApi = true;
+		state.ps = "db\trunning\t0\t0\thealthy\napi\trunning\t0\t0\t\n";
+	});
+
+	it("recreates db after up, then restarts what depends on it", async () => {
+		state.initSql = "create role a;";
+		await runDeploy("app-1", "deploy", undefined, ctx());
+		expect(recreates()).toEqual([]);
+
+		state.commands = [];
+		state.events = [];
+		state.initSql = "create role b;";
+		// Before up, after up (left alone), after the recreate.
+		state.identities = [ids("d1@t0"), ids("d1@t0"), ids("d2@t1")];
+		const outcome = await runDeploy("app-1", "redeploy", undefined, ctx());
+		expect(outcome.success).toBe(true);
+		expect(recreates()).toHaveLength(1);
+		expect(recreates()[0]).toMatch(
+			/--no-deps --no-build --force-recreate 'db'/,
+		);
+		expect(
+			state.events.find(
+				(event) => event.code === "deploy.recreating_changed_files",
+			)?.params,
+		).toEqual({
+			services: { $list: ["db"] },
+			files: { $list: ["volumes/db/init.sql"] },
+		});
+		// The digest was read before the new file was written.
+		const digest = state.commands.findIndex((c) => c.includes("sha256sum"));
+		const up = state.commands.findIndex((c) => c.includes(" up -d"));
+		expect(digest).toBeGreaterThan(-1);
+		expect(digest).toBeLessThan(up);
+		expect(state.commands.indexOf(recreates()[0])).toBeGreaterThan(up);
+		// restart_dependents: api reconnects to the new db.
+		expect(
+			state.events.find(
+				(event) => event.code === "deploy.restarting_dependents",
+			)?.params,
+		).toEqual({ changed: { $list: ["db"] }, services: { $list: ["api"] } });
+	});
+
+	it("recreates nothing when the content is the same", async () => {
+		state.initSql = "create role a;";
+		await runDeploy("app-1", "deploy", undefined, ctx());
+		state.commands = [];
+		state.identities = [ids("d1@t0")];
+		await runDeploy("app-1", "redeploy", undefined, ctx());
+		expect(recreates()).toEqual([]);
+		expect(codes()).not.toContain("deploy.recreating_changed_files");
+	});
+
+	it("recreates nothing that up recreated already", async () => {
+		state.initSql = "create role a;";
+		await runDeploy("app-1", "deploy", undefined, ctx());
+		state.commands = [];
+		state.initSql = "create role b;";
+		state.identities = [ids("d1@t0"), ids("d2@t1")];
+		await runDeploy("app-1", "redeploy", undefined, ctx());
+		expect(recreates()).toEqual([]);
 	});
 });

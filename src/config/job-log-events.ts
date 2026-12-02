@@ -193,6 +193,14 @@ export const jobLogEvents = {
 			id: "Restarting {services}: they depend on {changed}, which this deploy recreated or restarted...",
 		}),
 	),
+	"deploy.recreating_changed_files": info<{
+		services: CodedValue;
+		files: CodedValue;
+	}>(
+		msg({
+			id: "Recreating {services}: this deploy changed {files}, which they mount as single files (a running container keeps reading the old file)...",
+		}),
+	),
 	"deploy.routes_updated": info<{ hosts: CodedValue }>(
 		msg({ id: "Routes updated: {hosts}" }),
 	),

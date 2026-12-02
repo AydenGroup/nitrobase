@@ -186,13 +186,26 @@ export function composeRecreateServiceCommand(
 	location: AppLocation,
 	service: string,
 ): string {
+	return composeRecreateServicesCommand(location, [service]);
+}
+
+/**
+ * Recreate exactly `services` (changed env or bind-mounted files), never
+ * the services they depend on; what depends on them is the caller's
+ * (`restart_dependents`).
+ */
+export function composeRecreateServicesCommand(
+	location: AppLocation,
+	services: readonly string[],
+): string {
+	if (services.length === 0) throw internalError("No service to recreate");
 	return composeLifecycleCommand(location, [
 		"up",
 		"-d",
 		"--no-deps",
 		"--no-build",
 		"--force-recreate",
-		q(assertServiceName(service)),
+		...services.map((service) => q(assertServiceName(service))),
 	]);
 }
 

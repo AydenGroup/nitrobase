@@ -38,6 +38,12 @@ import {
 	downgradeRisk,
 } from "#/server/services/app-updates/policy.ts";
 import {
+	bindFileDigestsScript,
+	changedFileBinds,
+	parseBindFileDigests,
+	servicesToRecreate,
+} from "#/server/services/apps/bind-file-changes.ts";
+import {
 	type AppLocation,
 	appDataBindDirs,
 	appDataDirsScript,
@@ -54,6 +60,7 @@ import {
 	composeOomCommand,
 	composePrepareCommand,
 	composeRecreateServiceCommand,
+	composeRecreateServicesCommand,
 	composeRestartServicesCommand,
 	composeServiceCommand,
 	composeStatusCommand,
@@ -1218,6 +1225,14 @@ export async function runDeploy(
 		// compose untouched.
 		await driver.prepare?.(step);
 		await persistRenderedEnv(app.id, rendered);
+		// Single-file binds this upload changes: `up` leaves their
+		// services on the old file (see `bind-file-changes.ts`).
+		const changedBinds = await readChangedFileBinds(
+			executor,
+			location,
+			rendered,
+			ctx,
+		);
 		touched = true;
 		ctx.setCancelState?.("app_partly_updated");
 		await uploadRendered(executor, location, rendered, ctx);
@@ -1267,8 +1282,20 @@ export async function runDeploy(
 			}
 			throw error;
 		}
-		const after = before && (await readIdentities(executor, location, ctx));
+		let after = before && (await readIdentities(executor, location, ctx));
 		await recheckBindSources(executor, location, ctx, rendered.fileBinds);
+		if (
+			await recreateForChangedFiles(
+				executor,
+				location,
+				ctx,
+				servicesToRecreate(changedBinds, before, after),
+				changedBinds,
+			)
+		) {
+			// Their dependents restart below, like after `up` (BUG-023).
+			after = before && (await readIdentities(executor, location, ctx));
+		}
 		await (await linksModule()).pruneLinkNetworks(
 			executor,
 			server.id,
@@ -1328,6 +1355,73 @@ export async function runDeploy(
 	} finally {
 		executor?.close();
 	}
+}
+
+/**
+ * Before the upload: the single-file binds whose file it changes (read
+ * from the server's current files). A failed read is a warning: nothing
+ * is recreated then, as before.
+ */
+async function readChangedFileBinds(
+	executor: Executor,
+	location: AppLocation,
+	rendered: RenderedTemplate,
+	ctx: JobContext,
+): Promise<AppBindSource[]> {
+	const binds = fileBindsOf(rendered).required;
+	if (binds.length === 0) return [];
+	const paths = [...new Set(binds.map((bind) => bind.path))];
+	try {
+		const output = await run(
+			executor,
+			ctx,
+			bindFileDigestsScript(location, paths),
+			"APP_FILES_PREPARE_FAILED",
+			{ quiet: true },
+		);
+		return changedFileBinds({
+			binds,
+			files: rendered.files,
+			previous: parseBindFileDigests(output, paths),
+		});
+	} catch (error) {
+		logWarning(ctx, error);
+		return [];
+	}
+}
+
+/**
+ * After `up`: recreate `services`, which mount a file the deploy changed
+ * as a single file (their container still reads the old one). Whether any
+ * was recreated.
+ */
+async function recreateForChangedFiles(
+	executor: Executor,
+	location: AppLocation,
+	ctx: JobContext,
+	services: string[],
+	changed: AppBindSource[],
+): Promise<boolean> {
+	if (services.length === 0) return false;
+	ctx.event("deploy.recreating_changed_files", {
+		services: { $list: services },
+		files: {
+			$list: [
+				...new Set(
+					changed
+						.filter((bind) => services.includes(bind.service))
+						.map((bind) => bind.path),
+				),
+			],
+		},
+	});
+	await run(
+		executor,
+		ctx,
+		composeRecreateServicesCommand(location, services),
+		"COMPOSE_UP_FAILED",
+	);
+	return true;
 }
 
 /**
