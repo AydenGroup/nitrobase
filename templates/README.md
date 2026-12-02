@@ -309,10 +309,14 @@ Checks:
 - **at render** (fetched templates), hard: a bind source that is not
   written and not declared but exists upstream as a *file* at the pinned
   commit is refused with `TEMPLATE_BIND_SOURCE_MISSING` (the template's
-  `include` misses it). The upstream listing is only fetched when such a
-  source is named like a file (below);
+  `include` misses it). Every such source is looked up, whatever its name
+  (an extension-less `./data/seed` may be a file); the listing is cached;
 - **before and after `up`**, hard: a bind source the deploy writes must be
-  a regular file (never created as a folder);
+  a regular file (never created as a folder), and not empty when the
+  deploy wrote it with content (an empty upstream placeholder is fine). Its
+  mount is written in long syntax with `bind.create_host_path: false`, so
+  even a manual `docker compose up` or a restart after the file vanished
+  is refused by Docker instead of mounting an empty folder;
 - **name-based**, soft (every source kind, incl. custom compose): a bind
   source nothing writes and nothing declares, named like a file (an
   extension such as `.sh`, `.xml`, `.conf`, `.json`, `.yml`, see
@@ -324,9 +328,20 @@ Checks:
   `TEMPLATE_BIND_SOURCE_MISSING`. A folder the app filled counts as data.
   Custom compose apps declare such paths in the wizard ("Files the app
   creates itself", spec `dataBinds`).
+- **while waiting for readiness**: when a crash-looping service mounts a
+  folder the deploy created for a missing bind source and it is still
+  empty, the failure names it (it may be a file the service expects).
 
 An empty folder Docker left where a file now gets written (an earlier deploy
 mounted it before it was fetched) is removed before the files are written.
+
+A redeploy that changes a file mounted **as a single file** recreates the
+services mounting it (and restarts their running dependents, unless
+`restart_dependents = false`): the file is replaced, not edited in place,
+and a single-file mount keeps reading the old file until its container is
+recreated. A file inside a mounted **folder** is seen at once and its
+services are left running, so for config the app reloads by itself, mount
+the folder rather than the file.
 
 When upstream adds a bind-mounted file in a release, include it from that
 release on, so older releases (without the file) still fetch:
