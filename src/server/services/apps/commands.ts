@@ -625,12 +625,14 @@ export function parseCreatedBindDirs(stdout: string): string[] {
 
 /**
  * Prints `empty=<path>` for each of `dirs` (absolute) that is still an
- * empty folder (never follows a symlink). Never fails.
+ * empty folder (never follows a symlink). A folder that cannot be listed
+ * (e.g. chowned 700 by the image, read by a non-root user) is not taken
+ * as empty. Never fails.
  */
 export function emptyDirsScript(dirs: readonly string[]): string {
 	const lines = [...new Set(dirs)].sort().map((dir) => {
 		const p = q(dir);
-		return `if [ -d ${p} ] && [ ! -L ${p} ] && [ -z "$(ls -A -- ${p})" ]; then echo empty=${p}; fi`;
+		return `if [ -d ${p} ] && [ ! -L ${p} ] && out=$(ls -A -- ${p} 2>/dev/null) && [ -z "$out" ]; then echo empty=${p}; fi`;
 	});
 	lines.push("true");
 	return lines.join("\n");

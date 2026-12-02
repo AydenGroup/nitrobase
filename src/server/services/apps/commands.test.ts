@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -337,6 +338,21 @@ describe("bind source check", () => {
 			expect(parseEmptyDirs(sh(emptyDirsScript([data, init])).out)).toEqual([
 				data,
 			]);
+			// A folder that cannot be listed is not taken as empty (as root,
+			// a stub `ls` stands in for the permission error).
+			mkdirSync(`${bin}-deny`);
+			writeFileSync(
+				path.join(`${bin}-deny`, "ls"),
+				"#!/bin/sh\necho 'ls: Permission denied' >&2\nexit 2\n",
+				{ mode: 0o755 },
+			);
+			const locked = path.join(app.appRoot, "locked");
+			mkdirSync(locked, { mode: 0o000 });
+			const unreadable = sh(
+				`PATH=${bin}-deny:$PATH; ${emptyDirsScript([locked])}`,
+			);
+			expect(parseEmptyDirs(unreadable.out)).toEqual([]);
+			chmodSync(locked, 0o755);
 			writeFileSync(path.join(data, "PG_VERSION"), "17");
 			expect(parseEmptyDirs(sh(emptyDirsScript([data])).out)).toEqual([]);
 			// A file rendered with content must not be empty on the server; a
