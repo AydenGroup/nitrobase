@@ -215,14 +215,16 @@ const CONSISTENCY = new Set(["cached", "delegated", "consistent"]);
  * file is missing (`bind.create_host_path: false`) instead of mounted as
  * the empty directory Docker would create: a manual `up` or a restart
  * after the file vanished then fails at once instead of crash-looping.
- * Target, read-only, SELinux label, propagation and consistency are kept;
- * a short-syntax entry with an option long syntax cannot hold is left as
- * it is (null).
+ * Target, read-only, propagation and consistency are kept. Left as it is
+ * (null): an entry with an SELinux label (`z`/`Z`, `bind.selinux`), since
+ * `create_host_path: false` makes compose use the Mount API, which does
+ * not relabel (and `bind.selinux` needs a newer compose spec), and a
+ * short-syntax entry with an option long syntax cannot hold.
  */
 function strictFileBind(entry: string | Obj, source: string): Obj | null {
 	if (isObj(entry)) {
 		const bind = entry.bind === undefined ? {} : entry.bind;
-		if (!isObj(bind)) return null;
+		if (!isObj(bind) || bind.selinux !== undefined) return null;
 		return { ...entry, source, bind: { ...bind, create_host_path: false } };
 	}
 	const [, target, options, ...extra] = entry.split(":");
@@ -232,7 +234,6 @@ function strictFileBind(entry: string | Obj, source: string): Obj | null {
 	for (const option of options ? options.split(",") : []) {
 		if (option === "ro") out.read_only = true;
 		else if (option === "rw") continue;
-		else if (option === "z" || option === "Z") bind.selinux = option;
 		else if (PROPAGATION.has(option)) bind.propagation = option;
 		else if (CONSISTENCY.has(option)) out.consistency = option;
 		else return null;

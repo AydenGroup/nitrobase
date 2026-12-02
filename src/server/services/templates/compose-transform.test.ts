@@ -736,7 +736,8 @@ services:
   db:
     image: postgres
     volumes:
-      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro,Z,rprivate
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro,rprivate
+      - ./labelled.sql:/labelled.sql:ro,Z
       - ./conf/pg.conf:/etc/pg.conf
       - ./odd.conf:/odd.conf:ro,nocopy
       - ./data:/var/lib/postgresql/data:Z
@@ -746,23 +747,45 @@ services:
         read_only: true
         bind:
           propagation: rshared
+      - type: bind
+        source: ./labelled.conf
+        target: /labelled.conf
+        bind:
+          selinux: z
       - pgdata:/pg
 volumes:
   pgdata: {}
 `;
-	const rendered = ["init.sql", "conf/pg.conf", "odd.conf", "hba.conf"];
+	const rendered = [
+		"init.sql",
+		"labelled.sql",
+		"conf/pg.conf",
+		"odd.conf",
+		"hba.conf",
+		"labelled.conf",
+	];
 	const local = (overrides: Partial<ComposeTransformContext> = {}) =>
 		ctx({ proxiedServices: [], ...overrides });
 
 	it("are refused by Docker when missing, keeping their options", () => {
 		const { services } = run(yaml, local({ renderedFiles: rendered }));
-		const [init, conf, odd, data, hba, named] = services.db.volumes;
+		const [init, labelled, conf, odd, data, hba, labelledLong, named] =
+			services.db.volumes;
 		expect(init).toEqual({
 			type: "bind",
 			source: `${ROOT}/init.sql`,
 			target: "/docker-entrypoint-initdb.d/init.sql",
 			read_only: true,
-			bind: { selinux: "Z", propagation: "rprivate", create_host_path: false },
+			bind: { propagation: "rprivate", create_host_path: false },
+		});
+		// An SELinux label: left as it was (the Mount API that
+		// `create_host_path: false` selects does not relabel).
+		expect(labelled).toBe(`${ROOT}/labelled.sql:/labelled.sql:ro,Z`);
+		expect(labelledLong).toEqual({
+			type: "bind",
+			source: `${ROOT}/labelled.conf`,
+			target: "/labelled.conf",
+			bind: { selinux: "z" },
 		});
 		expect(conf).toEqual({
 			type: "bind",
@@ -786,7 +809,7 @@ volumes:
 
 	it("are left alone without rendered files, and pass the policy", () => {
 		expect(run(yaml, local()).services.db.volumes[0]).toBe(
-			`${ROOT}/init.sql:/docker-entrypoint-initdb.d/init.sql:ro,Z,rprivate`,
+			`${ROOT}/init.sql:/docker-entrypoint-initdb.d/init.sql:ro,rprivate`,
 		);
 		const result = transformCompose(yaml, local({ renderedFiles: rendered }));
 		expect(() =>

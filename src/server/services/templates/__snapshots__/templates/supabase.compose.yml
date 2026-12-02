@@ -69,20 +69,8 @@ services:
       studio:
         condition: service_healthy
     volumes:
-      - type: bind
-        source: /etc/nitrobase/apps/supabase-0123abcd/volumes/api/kong.yml
-        target: /home/kong/temp.yml
-        read_only: true
-        bind:
-          selinux: z
-          create_host_path: false
-      - type: bind
-        source: /etc/nitrobase/apps/supabase-0123abcd/volumes/api/kong-entrypoint.sh
-        target: /home/kong/kong-entrypoint.sh
-        read_only: true
-        bind:
-          selinux: z
-          create_host_path: false
+      - /etc/nitrobase/apps/supabase-0123abcd/volumes/api/kong.yml:/home/kong/temp.yml:ro,z
+      - /etc/nitrobase/apps/supabase-0123abcd/volumes/api/kong-entrypoint.sh:/home/kong/kong-entrypoint.sh:ro,z
     environment:
       KONG_DATABASE: off
       KONG_DECLARATIVE_CONFIG: /usr/local/kong/kong.yml
@@ -389,49 +377,14 @@ services:
     image: supabase/postgres:17.6.1.136
     restart: unless-stopped
     volumes:
-      - type: bind
-        source: /etc/nitrobase/apps/supabase-0123abcd/volumes/db/realtime.sql
-        target: /docker-entrypoint-initdb.d/migrations/99-realtime.sql
-        bind:
-          selinux: Z
-          create_host_path: false
-      - type: bind
-        source: /etc/nitrobase/apps/supabase-0123abcd/volumes/db/webhooks.sql
-        target: /docker-entrypoint-initdb.d/init-scripts/98-webhooks.sql
-        bind:
-          selinux: Z
-          create_host_path: false
-      - type: bind
-        source: /etc/nitrobase/apps/supabase-0123abcd/volumes/db/roles.sql
-        target: /docker-entrypoint-initdb.d/init-scripts/99-roles.sql
-        bind:
-          selinux: Z
-          create_host_path: false
-      - type: bind
-        source: /etc/nitrobase/apps/supabase-0123abcd/volumes/db/jwt.sql
-        target: /docker-entrypoint-initdb.d/init-scripts/99-jwt.sql
-        bind:
-          selinux: Z
-          create_host_path: false
+      - /etc/nitrobase/apps/supabase-0123abcd/volumes/db/realtime.sql:/docker-entrypoint-initdb.d/migrations/99-realtime.sql:Z
+      - /etc/nitrobase/apps/supabase-0123abcd/volumes/db/webhooks.sql:/docker-entrypoint-initdb.d/init-scripts/98-webhooks.sql:Z
+      - /etc/nitrobase/apps/supabase-0123abcd/volumes/db/roles.sql:/docker-entrypoint-initdb.d/init-scripts/99-roles.sql:Z
+      - /etc/nitrobase/apps/supabase-0123abcd/volumes/db/jwt.sql:/docker-entrypoint-initdb.d/init-scripts/99-jwt.sql:Z
       - /etc/nitrobase/apps/supabase-0123abcd/volumes/db/data:/var/lib/postgresql/data:Z
-      - type: bind
-        source: /etc/nitrobase/apps/supabase-0123abcd/volumes/db/_supabase.sql
-        target: /docker-entrypoint-initdb.d/migrations/97-_supabase.sql
-        bind:
-          selinux: Z
-          create_host_path: false
-      - type: bind
-        source: /etc/nitrobase/apps/supabase-0123abcd/volumes/db/logs.sql
-        target: /docker-entrypoint-initdb.d/migrations/99-logs.sql
-        bind:
-          selinux: Z
-          create_host_path: false
-      - type: bind
-        source: /etc/nitrobase/apps/supabase-0123abcd/volumes/db/pooler.sql
-        target: /docker-entrypoint-initdb.d/migrations/99-pooler.sql
-        bind:
-          selinux: Z
-          create_host_path: false
+      - /etc/nitrobase/apps/supabase-0123abcd/volumes/db/_supabase.sql:/docker-entrypoint-initdb.d/migrations/97-_supabase.sql:Z
+      - /etc/nitrobase/apps/supabase-0123abcd/volumes/db/logs.sql:/docker-entrypoint-initdb.d/migrations/99-logs.sql:Z
+      - /etc/nitrobase/apps/supabase-0123abcd/volumes/db/pooler.sql:/docker-entrypoint-initdb.d/migrations/99-pooler.sql:Z
       - db-config:/etc/postgresql-custom
     healthcheck:
       test:
@@ -472,13 +425,7 @@ services:
     image: supabase/supavisor:2.9.5
     restart: unless-stopped
     volumes:
-      - type: bind
-        source: /etc/nitrobase/apps/supabase-0123abcd/volumes/pooler/pooler.exs
-        target: /etc/pooler/pooler.exs
-        read_only: true
-        bind:
-          selinux: z
-          create_host_path: false
+      - /etc/nitrobase/apps/supabase-0123abcd/volumes/pooler/pooler.exs:/etc/pooler/pooler.exs:ro,z
     healthcheck:
       test:
         - CMD
