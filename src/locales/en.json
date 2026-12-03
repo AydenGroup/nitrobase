@@ -1,4 +1,6 @@
 {
+	"For an MCP client: reads servers, apps, databases, domains, logs, jobs, backups and metrics; changes nothing.": "For an MCP client: reads servers, apps, databases, domains, logs, jobs, backups and metrics; changes nothing.",
+	"For an MCP client: reads everything, deploys and configures apps, git sources, domains and databases, and runs backups.": "For an MCP client: reads everything, deploys and configures apps, git sources, domains and databases, and runs backups.",
 	"Umami": "Umami",
 	"Privacy-friendly, cookie-free web analytics (Google Analytics alternative), on Postgres.": "Privacy-friendly, cookie-free web analytics (Google Analytics alternative), on Postgres.",
 	"Umami release (image tag)": "Umami release (image tag)",
@@ -2139,9 +2141,7 @@
 	"Starts backups and lists them.": "Starts backups and lists them.",
 	"Everything you can do in this team (only the permissions you hold are given).": "Everything you can do in this team (only the permissions you hold are given).",
 	"AI agent (read-only)": "AI agent (read-only)",
-	"For an MCP client: reads servers, apps, logs, jobs, backups and metrics; changes nothing.": "For an MCP client: reads servers, apps, logs, jobs, backups and metrics; changes nothing.",
 	"AI agent (operator)": "AI agent (operator)",
-	"For an MCP client: reads everything, creates, deploys, starts, stops and restarts apps and backs them up.": "For an MCP client: reads everything, creates, deploys, starts, stops and restarts apps and backs them up.",
 	"Server bootstrapped": "Server bootstrapped",
 	"Docker running": "Docker running",
 	"Traefik running": "Traefik running",

@@ -1105,6 +1105,19 @@ export async function updateAppEnv(
 	return { ...(await getAppEnv(actor, appId)), ...summary };
 }
 
+/**
+ * `updateAppEnv` for API clients (tokens, AI agents): returns the updated
+ * view with copies of secrets and URL credentials masked (`getAppEnvForApi`).
+ */
+export async function updateAppEnvForApi(
+	actor: Actor,
+	appId: string,
+	edit: AppEnvEdit,
+): Promise<AppEnvView & { kept: string[]; changed: string[] }> {
+	const { kept, changed } = await updateAppEnv(actor, appId, edit);
+	return { ...(await getAppEnvForApi(actor, appId)), kept, changed };
+}
+
 /** The overview's credentials card (secret values masked). */
 export async function listCredentials(app: AppRow): Promise<AppCredential[]> {
 	const manifest = await getAppManifest(app).catch(() => null);

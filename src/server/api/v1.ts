@@ -1,18 +1,33 @@
 import { z } from "zod";
 import { appSourceKindOf } from "#/config/app-sources.ts";
+import { databaseEngines } from "#/config/database-engines.ts";
 import type { Permission } from "#/config/permissions.ts";
 import { APP_NAME } from "#/config/shared.ts";
 import {
 	createAndDeployApp,
+	rerunRotateHook,
+	rotateAppVariable,
 	startAppAction,
+	updateServiceEnv,
 } from "#/features/apps/app-jobs.server.ts";
 import {
 	getAppEnvForApi,
 	getAppOverview,
 	getAppRow,
 	listAppDeployments,
+	listAppDomains,
 	listApps,
+	listServiceEnv,
+	setPublishedPorts,
+	updateAppEnvForApi,
 } from "#/features/apps/apps.server.ts";
+import {
+	addDomain,
+	checkDomains,
+	listAllDomains,
+	removeDomain,
+	setPrimaryDomain,
+} from "#/features/apps/domains.server.ts";
 import { readAppLogs } from "#/features/apps/logs.server.ts";
 import { runPreflight } from "#/features/apps/preflight.server.ts";
 import {
@@ -24,8 +39,38 @@ import type { Actor } from "#/features/auth/access.ts";
 import { listBackups } from "#/features/backups/backups.server.ts";
 import { listDestinations } from "#/features/backups/destinations.server.ts";
 import { startAppBackup } from "#/features/backups/jobs.server.ts";
+import {
+	createDatabase,
+	createManagedDatabase,
+	createManagedUser,
+	databaseSize,
+	dropManaged,
+	getDatabaseOverview,
+	grantDatabase,
+	linkDatabase,
+	listAppDatabaseLinks,
+	listDatabases,
+	listDatabaseUsers,
+	runConsole,
+	unlinkDatabase,
+	upgradeDatabase,
+} from "#/features/databases/databases.server.ts";
 import { listJobs } from "#/features/deployments/jobs.server.ts";
 import { JobFiltersSchema } from "#/features/deployments/schema.ts";
+import {
+	createGitCredential,
+	deployCommit,
+	editBuildSecrets,
+	getGitApp,
+	inspectRepository,
+	listDeliveries,
+	listReleases,
+	rollbackToRelease,
+	rotateWebhookSecret,
+	setWebhookEnabled,
+	updateBuildSettings,
+	updateGitSource,
+} from "#/features/git/git.server.ts";
 import { serverHistory } from "#/features/monitoring/monitoring.server.ts";
 import { ServerHistoryInputSchema } from "#/features/monitoring/schema.ts";
 import {
@@ -42,6 +87,39 @@ import {
 } from "#/features/templates/templates.server.ts";
 import { serverI18n } from "#/server/services/i18n.ts";
 import { AppError } from "#/utils/error.ts";
+import {
+	addDomainBody,
+	appDomainParams,
+	createDatabaseBody,
+	createGitAppBody,
+	createGitDeployKeyBody,
+	createGitTokenBody,
+	createManagedDatabaseBody,
+	createManagedUserBody,
+	databaseConsoleBody,
+	databaseLinkParams,
+	databaseParams,
+	deployGitCommitBody,
+	dropDatabaseItemBody,
+	grantDatabaseUserBody,
+	inspectGitRepoBody,
+	linkDatabaseBody,
+	listApiDatabaseEngines,
+	preflightGitAppBody,
+	rerunRotateHookBody,
+	rollbackGitReleaseBody,
+	rotateVariableBody,
+	serviceEnvParams,
+	setGitWebhookBody,
+	setPortsBody,
+	unlinkDatabaseBody,
+	updateAppEnvBody,
+	updateGitBuildBody,
+	updateGitBuildSecretsBody,
+	updateGitSourceBody,
+	updateServiceEnvBody,
+	upgradeDatabaseBody,
+} from "./v1-schemas";
 
 /**
  * Versioned REST surface (`/api/v1`, `Authorization: Bearer nbk_…`). One
@@ -498,6 +576,665 @@ export const apiRoutes: ApiRoute[] = [
 			"List the team's most recent jobs (deploys, backups, server actions; newest first) with status, app and server. Use getJob or streamJob for one",
 		params: none,
 		handler: ({ actor }) => listJobs(actor, JobFiltersSchema.parse({})),
+	}),
+
+	// Environment variables, service secrets & published ports
+	route({
+		id: "updateAppEnv",
+		method: "POST",
+		path: "/apps/{appId}/env",
+		permission: "app.env.edit",
+		summary:
+			"Update the app's environment variables (`set`, `remove`, `reset`) against `version` from getAppEnv. Returns the updated masked view (`needsRedeploy: true` when a redeploy is needed to apply changes); never returns secret values",
+		params: z.object({ appId: id }),
+		body: updateAppEnvBody,
+		handler: ({ actor, params, body }) =>
+			updateAppEnvForApi(actor, params.appId, body),
+	}),
+	route({
+		id: "rotateAppVariable",
+		method: "POST",
+		path: "/apps/{appId}/env/rotate",
+		permission: "app.env.edit",
+		summary:
+			"Regenerate a rotatable template variable (and its dependents) and redeploy the app. Returns { deploymentId }; poll getJob",
+		params: z.object({ appId: id }),
+		body: rotateVariableBody,
+		handler: ({ actor, params, body }) =>
+			rotateAppVariable(actor, params.appId, body.name, {
+				backupFirst: body.backupFirst,
+				runRotateHook: body.runRotateHook,
+			}),
+	}),
+	route({
+		id: "rerunAppRotateHook",
+		method: "POST",
+		path: "/apps/{appId}/env/rotate-hook",
+		permission: "app.env.edit",
+		summary:
+			"Retry a failed template `on_rotate` step without rotating the variable again. Returns { deploymentId }; poll getJob",
+		params: z.object({ appId: id }),
+		body: rerunRotateHookBody,
+		handler: ({ actor, params, body }) =>
+			rerunRotateHook(actor, params.appId, body.name),
+	}),
+	route({
+		id: "getAppServiceEnv",
+		method: "GET",
+		path: "/apps/{appId}/services/{service}/env",
+		permission: "app.view",
+		summary:
+			"List the secret variable names configured on one `service_env` service of the app (`{ names, applied }`); never returns secret values",
+		params: serviceEnvParams,
+		handler: ({ actor, params }) =>
+			listServiceEnv(actor, params.appId, params.service),
+	}),
+	route({
+		id: "updateAppServiceEnv",
+		method: "POST",
+		path: "/apps/{appId}/services/{service}/env",
+		permission: "app.env.edit",
+		summary:
+			"Set or remove write-only secret variables on one `service_env` service of the app. Returns { deploymentId } (null when a redeploy is required first)",
+		params: serviceEnvParams,
+		body: updateServiceEnvBody,
+		handler: ({ actor, params, body }) =>
+			updateServiceEnv(actor, {
+				appId: params.appId,
+				service: params.service,
+				set: body.set,
+				remove: body.remove,
+			}),
+	}),
+	route({
+		id: "setAppPorts",
+		method: "POST",
+		path: "/apps/{appId}/ports",
+		permission: "app.env.edit",
+		summary:
+			"Publish or unpublish opt-in template host ports (`[[ports]]`) and configure 127.0.0.1 loopback bindings (`acknowledged: true` required). Redeploy the app to apply",
+		params: z.object({ appId: id }),
+		body: setPortsBody,
+		handler: async ({ actor, params, body }) => {
+			await setPublishedPorts(actor, params.appId, body.ports, body.loopback);
+			return { ok: true };
+		},
+	}),
+
+	// Domains & DNS/TLS checks
+	route({
+		id: "listDomains",
+		method: "GET",
+		path: "/domains",
+		permission: "app.view",
+		summary:
+			"List every domain across the team's apps with service, port, HTTPS, Cloudflare Tunnel mode and latest DNS/TLS check status",
+		params: none,
+		handler: ({ actor }) => listAllDomains(actor),
+	}),
+	route({
+		id: "addAppDomain",
+		method: "POST",
+		path: "/apps/{appId}/domains",
+		permission: "domain.manage",
+		mcp: { destructive: false },
+		summary:
+			"Add a custom domain to the app (`service` and `port` default to the app's primary domain) and update Traefik routes. Returns { domain, deploymentId, dns, limitation }",
+		params: z.object({ appId: id }),
+		body: addDomainBody,
+		handler: async ({ actor, params, body }) => {
+			let service = body.service;
+			let port = body.port;
+			if (!service || port === undefined) {
+				const app = await getAppRow(actor, params.appId);
+				const existing = await listAppDomains(app.id);
+				const primary = existing.find((row) => row.primary) ?? existing[0];
+				if (!primary) throw new AppError("APP_NO_PRIMARY_DOMAIN");
+				service ??= primary.service;
+				port ??= primary.port;
+			}
+			return addDomain(actor, {
+				appId: params.appId,
+				host: body.host,
+				service,
+				port,
+				https: body.https,
+				viaTunnel: body.viaTunnel,
+			});
+		},
+	}),
+	route({
+		id: "removeAppDomain",
+		method: "POST",
+		path: "/apps/{appId}/domains/{domainId}/remove",
+		permission: "domain.manage",
+		summary:
+			"Remove a non-primary domain from the app and update Traefik routes. Returns { deploymentId }",
+		params: appDomainParams,
+		handler: ({ actor, params }) =>
+			removeDomain(actor, params.appId, params.domainId),
+	}),
+	route({
+		id: "setPrimaryAppDomain",
+		method: "POST",
+		path: "/apps/{appId}/domains/{domainId}/primary",
+		permission: "domain.manage",
+		summary:
+			"Make a domain the app's primary domain (`needsRedeploy: true` so URL variables follow). Returns { ok, limitation }",
+		params: appDomainParams,
+		handler: async ({ actor, params }) => {
+			const { limitation } = await setPrimaryDomain(
+				actor,
+				params.appId,
+				params.domainId,
+			);
+			return { ok: true, limitation };
+		},
+	}),
+	route({
+		id: "checkAppDomains",
+		method: "POST",
+		path: "/apps/{appId}/domains/check",
+		permission: "app.view",
+		mcp: { readOnly: true },
+		summary:
+			"Read-only probe: run live DNS, TLS certificate and Cloudflare Tunnel checks on all domains of the app and return the updated domain records",
+		params: z.object({ appId: id }),
+		handler: ({ actor, params }) => checkDomains(actor, params.appId),
+	}),
+
+	// Git apps, credentials, builds, releases & webhooks
+	route({
+		id: "inspectGitRepo",
+		method: "POST",
+		path: "/git/inspect",
+		permission: "app.deploy",
+		mcp: { readOnly: true },
+		summary:
+			"Read-only probe: clone the repository branch on the server and detect the builder (`dockerfile`, `railpack` or `static`), suggested port and top-level files",
+		params: none,
+		body: inspectGitRepoBody,
+		handler: ({ actor, body }) => inspectRepository(actor, body),
+	}),
+	route({
+		id: "createGitDeployKey",
+		method: "POST",
+		path: "/git/credentials/deploy-key",
+		permission: "app.deploy",
+		mcp: { destructive: false },
+		summary:
+			"Generate a new Ed25519 SSH deploy key for a private Git repository. Returns { id, kind, publicKey, fingerprint, createdAt } (private key stays encrypted on the panel)",
+		params: none,
+		body: createGitDeployKeyBody,
+		handler: ({ actor, body }) =>
+			createGitCredential(actor, { kind: "deploy_key", appId: body.appId }),
+	}),
+	route({
+		id: "createGitToken",
+		method: "POST",
+		path: "/git/credentials/token",
+		permission: "app.deploy",
+		mcp: { destructive: false },
+		summary:
+			"Store an encrypted HTTPS personal access or deploy token for a private Git repository. Returns { id, kind, username, createdAt } (token is never echoed back)",
+		params: none,
+		body: createGitTokenBody,
+		handler: ({ actor, body }) =>
+			createGitCredential(actor, {
+				kind: "token",
+				appId: body.appId,
+				username: body.username,
+				token: body.token,
+			}),
+	}),
+	route({
+		id: "preflightGitApp",
+		method: "POST",
+		path: "/git/apps/preflight",
+		permission: "app.deploy",
+		mcp: { readOnly: true },
+		summary:
+			"Read-only pre-flight check for a new Git app (server ready, Docker/Traefik, resources, domain): returns { ok, checks }",
+		params: none,
+		body: preflightGitAppBody,
+		handler: ({ actor, body }) =>
+			runPreflight(actor, {
+				templateId: "git",
+				serverId: body.serverId,
+				domain: body.domain || undefined,
+				name: body.name,
+			}),
+	}),
+	route({
+		id: "createGitApp",
+		method: "POST",
+		path: "/git/apps",
+		permission: "app.deploy",
+		summary:
+			"Create a Git app (`acknowledged: true` required for BuildKit builds), run pre-flight first (returns { preflight } when ok is false), and start its first build and deploy job ({ appId, deploymentId })",
+		params: none,
+		body: createGitAppBody,
+		handler: async ({ actor, body }) => {
+			const preflight = await runPreflight(actor, {
+				templateId: "git",
+				serverId: body.serverId,
+				domain: body.domain || undefined,
+				name: body.name,
+			});
+			if (!preflight.ok) return { preflight };
+			return createAndDeployApp(actor, {
+				templateId: "git",
+				serverId: body.serverId,
+				name: body.name,
+				domain: body.domain || undefined,
+				inputs: {},
+				git: body.git,
+				acknowledged: body.acknowledged,
+			});
+		},
+	}),
+	route({
+		id: "getGitApp",
+		method: "GET",
+		path: "/apps/{appId}/git",
+		permission: "app.view",
+		summary:
+			"Get a Git app's source repository, build and runtime settings, BuildKit secret names (no values), credential metadata and push webhook path",
+		params: z.object({ appId: id }),
+		handler: ({ actor, params }) => getGitApp(actor, params.appId),
+	}),
+	route({
+		id: "listGitReleases",
+		method: "GET",
+		path: "/apps/{appId}/git/releases",
+		permission: "app.view",
+		summary:
+			"List built releases of a Git app (newest first, up to 50) with commit metadata, image status, `live` and `rollbackable` flags",
+		params: z.object({ appId: id }),
+		handler: ({ actor, params }) => listReleases(actor, params.appId),
+	}),
+	route({
+		id: "listGitDeliveries",
+		method: "GET",
+		path: "/apps/{appId}/git/deliveries",
+		permission: "app.view",
+		summary:
+			"List the most recent push webhook deliveries of a Git app with provider, branch, commit, status and reason",
+		params: z.object({ appId: id }),
+		handler: ({ actor, params }) => listDeliveries(actor, params.appId),
+	}),
+	route({
+		id: "deployGitCommit",
+		method: "POST",
+		path: "/apps/{appId}/git/deploy",
+		permission: "app.deploy",
+		summary:
+			"Build and deploy the latest commit on the Git app's branch, or a specific 40-char `commitSha`. Returns { deploymentId }; poll getJob",
+		params: z.object({ appId: id }),
+		body: deployGitCommitBody,
+		handler: ({ actor, params, body }) =>
+			deployCommit(actor, {
+				appId: params.appId,
+				commitSha: body.commitSha,
+			}),
+	}),
+	route({
+		id: "rollbackGitRelease",
+		method: "POST",
+		path: "/apps/{appId}/git/rollback",
+		permission: "app.deploy",
+		summary:
+			"Roll a Git app back to a kept release image (`rollbackable: true`) without rebuilding. Returns { deploymentId }; poll getJob",
+		params: z.object({ appId: id }),
+		body: rollbackGitReleaseBody,
+		handler: ({ actor, params, body }) =>
+			rollbackToRelease(actor, {
+				appId: params.appId,
+				releaseId: body.releaseId,
+			}),
+	}),
+	route({
+		id: "updateGitSource",
+		method: "POST",
+		path: "/apps/{appId}/git/source",
+		permission: "app.source.manage",
+		summary:
+			"Update the Git app's repository URL, branch, monorepo subdirectory, submodules flag and credential",
+		params: z.object({ appId: id }),
+		body: updateGitSourceBody,
+		handler: async ({ actor, params, body }) => {
+			await updateGitSource(actor, {
+				appId: params.appId,
+				source: body.source,
+			});
+			return { ok: true };
+		},
+	}),
+	route({
+		id: "updateGitBuild",
+		method: "POST",
+		path: "/apps/{appId}/git/build",
+		permission: "app.source.manage",
+		summary:
+			"Update the Git app's builder settings, runtime port/health/volumes and kept image count",
+		params: z.object({ appId: id }),
+		body: updateGitBuildBody,
+		handler: async ({ actor, params, body }) => {
+			await updateBuildSettings(actor, {
+				appId: params.appId,
+				build: body.build,
+				runtime: body.runtime,
+				keepImages: body.keepImages ?? null,
+			});
+			return { ok: true };
+		},
+	}),
+	route({
+		id: "updateGitBuildSecrets",
+		method: "POST",
+		path: "/apps/{appId}/git/build-secrets",
+		permission: "app.source.manage",
+		summary:
+			"Set or delete write-only BuildKit build secrets on a Git app. Returns { names } (values are never returned)",
+		params: z.object({ appId: id }),
+		body: updateGitBuildSecretsBody,
+		handler: async ({ actor, params, body }) => ({
+			names: await editBuildSecrets(actor, {
+				appId: params.appId,
+				set: body.set,
+				remove: body.remove,
+			}),
+		}),
+	}),
+	route({
+		id: "setGitWebhook",
+		method: "POST",
+		path: "/apps/{appId}/git/webhook",
+		permission: "app.source.manage",
+		mcp: { destructive: false, idempotent: true },
+		summary:
+			"Enable or disable automatic builds on push webhooks for a Git app",
+		params: z.object({ appId: id }),
+		body: setGitWebhookBody,
+		handler: async ({ actor, params, body }) => {
+			await setWebhookEnabled(actor, {
+				appId: params.appId,
+				enabled: body.enabled,
+			});
+			return { ok: true };
+		},
+	}),
+	route({
+		id: "rotateGitWebhook",
+		method: "POST",
+		path: "/apps/{appId}/git/webhook/rotate",
+		permission: "app.source.manage",
+		summary:
+			"Rotate the Git app's push webhook secret and URL path (the previous webhook URL stops working). Returns { path }",
+		params: z.object({ appId: id }),
+		handler: async ({ actor, params }) => ({
+			path: await rotateWebhookSecret(actor, params.appId),
+		}),
+	}),
+
+	// Standalone databases, app links, console & managed users/databases
+	route({
+		id: "listDatabaseEngines",
+		method: "GET",
+		path: "/databases/engines",
+		permission: "database.view",
+		summary:
+			"List supported standalone database engines (`postgres`, `mysql`, `mariadb`, `valkey`, `mongodb`), available versions, defaults and link env names",
+		params: none,
+		handler: async ({ request }) =>
+			listApiDatabaseEngines(request.headers.get("accept-language")),
+	}),
+	route({
+		id: "listDatabases",
+		method: "GET",
+		path: "/databases",
+		permission: "database.view",
+		summary:
+			"List the team's standalone databases with engine, version tag, status, server and linked app count",
+		params: none,
+		handler: ({ actor }) => listDatabases(actor),
+	}),
+	route({
+		id: "getDatabase",
+		method: "GET",
+		path: "/databases/{databaseId}",
+		permission: "database.view",
+		summary:
+			"Get one standalone database: internal/external endpoints (passwords omitted), linked apps, in-place `upgradeTargets` and cached size",
+		params: databaseParams,
+		handler: ({ actor, params }) =>
+			getDatabaseOverview(actor, params.databaseId),
+	}),
+	route({
+		id: "getDatabaseSize",
+		method: "GET",
+		path: "/databases/{databaseId}/size",
+		permission: "database.view",
+		summary:
+			"Measure or read the cached on-disk data size (`{ sizeBytes }`) of a standalone database",
+		params: databaseParams,
+		handler: ({ actor, params }) => databaseSize(actor, params.databaseId),
+	}),
+	route({
+		id: "createDatabase",
+		method: "POST",
+		path: "/databases",
+		permission: "database.manage",
+		mcp: { destructive: false },
+		summary:
+			"Create and deploy a standalone database on a server (`version` defaults to the engine's `defaultVersion`). Returns { appId, deploymentId }; poll getJob",
+		params: none,
+		body: createDatabaseBody,
+		handler: ({ actor, body }) =>
+			createDatabase(actor, {
+				serverId: body.serverId,
+				name: body.name,
+				engine: body.engine,
+				version: body.version ?? databaseEngines[body.engine].defaultVersion,
+				user: body.user,
+				database: body.database,
+				memoryMb: body.memoryMb,
+			}),
+	}),
+	route({
+		id: "upgradeDatabase",
+		method: "POST",
+		path: "/databases/{databaseId}/upgrade",
+		permission: "database.manage",
+		summary:
+			"Upgrade a standalone database in place to a newer allowed tag (`backupFirst: true` by default). Returns { deploymentId }; poll getJob",
+		params: databaseParams,
+		body: upgradeDatabaseBody,
+		handler: ({ actor, params, body }) =>
+			upgradeDatabase(actor, {
+				databaseId: params.databaseId,
+				version: body.version,
+				backupFirst: body.backupFirst,
+			}),
+	}),
+	route({
+		id: "listAppDatabaseLinks",
+		method: "GET",
+		path: "/apps/{appId}/databases",
+		permission: "app.view",
+		summary:
+			"List standalone databases linked to an app and the environment variable names injected by each link",
+		params: z.object({ appId: id }),
+		handler: ({ actor, params }) => listAppDatabaseLinks(actor, params.appId),
+	}),
+	route({
+		id: "linkDatabase",
+		method: "POST",
+		path: "/databases/{databaseId}/links",
+		permission: "database.manage",
+		summary:
+			"Link a standalone database to an app on the same server over an isolated network and inject connection env vars (`urlEnv` defaults to the engine's URL var; omitting `username` uses the main login and also requires `database.write`). Returns { linkId, deploymentId }",
+		params: databaseParams,
+		body: linkDatabaseBody,
+		handler: async ({ actor, params, body }) => {
+			let urlEnv = body.urlEnv;
+			if (!urlEnv) {
+				const overview = await getDatabaseOverview(actor, params.databaseId);
+				urlEnv = databaseEngines[overview.engine].linkEnv.url;
+			}
+			const parts = Object.fromEntries(
+				Object.entries(body.parts ?? {}).filter(
+					(entry): entry is [string, string] => typeof entry[1] === "string",
+				),
+			);
+			return linkDatabase(actor, {
+				databaseId: params.databaseId,
+				appId: body.appId,
+				urlEnv,
+				parts,
+				database: body.database,
+				username: body.username,
+				password: body.password,
+				redeploy: body.redeploy,
+			});
+		},
+	}),
+	route({
+		id: "unlinkDatabase",
+		method: "POST",
+		path: "/databases/links/{linkId}/unlink",
+		permission: "database.manage",
+		summary:
+			"Remove a database link, disconnect the isolated network and drop the injected env vars. Returns { deploymentId }; poll getJob",
+		params: databaseLinkParams,
+		body: unlinkDatabaseBody,
+		handler: ({ actor, params, body }) =>
+			unlinkDatabase(actor, {
+				linkId: params.linkId,
+				redeploy: body.redeploy,
+			}),
+	}),
+	route({
+		id: "queryDatabase",
+		method: "POST",
+		path: "/databases/{databaseId}/query",
+		permission: "database.manage",
+		mcp: { readOnly: true },
+		summary:
+			"Read-only console query: run a reading SQL query, Valkey command or MongoDB command document inside a read-only session with timeout and row/byte caps",
+		params: databaseParams,
+		body: databaseConsoleBody,
+		handler: ({ actor, params, body }) =>
+			runConsole(actor, {
+				databaseId: params.databaseId,
+				input: body.input,
+				database: body.database,
+				write: false,
+			}),
+	}),
+	route({
+		id: "executeDatabase",
+		method: "POST",
+		path: "/databases/{databaseId}/execute",
+		permission: "database.write",
+		summary:
+			"Write console execution: run a writing SQL statement, Valkey command or MongoDB command document as the main login (every statement is audited)",
+		params: databaseParams,
+		body: databaseConsoleBody,
+		handler: ({ actor, params, body }) =>
+			runConsole(actor, {
+				databaseId: params.databaseId,
+				input: body.input,
+				database: body.database,
+				write: true,
+			}),
+	}),
+	route({
+		id: "listDatabaseUsers",
+		method: "POST",
+		path: "/databases/{databaseId}/users/list",
+		permission: "database.manage",
+		mcp: { readOnly: true },
+		summary:
+			"Read-only: list databases and login users inside a PostgreSQL, MySQL or MariaDB server, with `protected` and `linked` flags",
+		params: databaseParams,
+		handler: ({ actor, params }) => listDatabaseUsers(actor, params.databaseId),
+	}),
+	route({
+		id: "createManagedDatabase",
+		method: "POST",
+		path: "/databases/{databaseId}/databases",
+		permission: "database.manage",
+		mcp: { destructive: false },
+		summary:
+			"Create a new database inside a PostgreSQL, MySQL or MariaDB server",
+		params: databaseParams,
+		body: createManagedDatabaseBody,
+		handler: async ({ actor, params, body }) => {
+			await createManagedDatabase(actor, {
+				databaseId: params.databaseId,
+				name: body.name,
+				owner: body.owner,
+			});
+			return { ok: true };
+		},
+	}),
+	route({
+		id: "createManagedUser",
+		method: "POST",
+		path: "/databases/{databaseId}/users",
+		permission: "database.write",
+		mcp: { destructive: false },
+		summary:
+			"Create a new login user inside a PostgreSQL, MySQL or MariaDB server with a generated password (returned once; pass to linkDatabase to scope an app)",
+		params: databaseParams,
+		body: createManagedUserBody,
+		handler: ({ actor, params, body }) =>
+			createManagedUser(actor, {
+				databaseId: params.databaseId,
+				name: body.name,
+				grantDatabase: body.grantDatabase,
+			}),
+	}),
+	route({
+		id: "grantDatabaseUser",
+		method: "POST",
+		path: "/databases/{databaseId}/grants",
+		permission: "database.write",
+		mcp: { destructive: false, idempotent: true },
+		summary:
+			"Grant a login user full privileges on a database inside a PostgreSQL, MySQL or MariaDB server",
+		params: databaseParams,
+		body: grantDatabaseUserBody,
+		handler: async ({ actor, params, body }) => {
+			await grantDatabase(actor, {
+				databaseId: params.databaseId,
+				user: body.user,
+				host: body.host,
+				database: body.database,
+			});
+			return { ok: true };
+		},
+	}),
+	route({
+		id: "dropDatabaseItem",
+		method: "POST",
+		path: "/databases/{databaseId}/drop",
+		permission: "database.write",
+		summary:
+			"Drop a managed database or user inside a PostgreSQL, MySQL or MariaDB server (`confirm` must match `name`; protected and linked items are refused)",
+		params: databaseParams,
+		body: dropDatabaseItemBody,
+		handler: async ({ actor, params, body }) => {
+			await dropManaged(actor, {
+				databaseId: params.databaseId,
+				kind: body.kind,
+				name: body.name,
+				host: body.host,
+				confirm: body.confirm,
+			});
+			return { ok: true };
+		},
 	}),
 ];
 

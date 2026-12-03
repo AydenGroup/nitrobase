@@ -418,13 +418,14 @@ export interface TokenPreset {
 }
 
 /**
- * What the MCP server's read-only tools need (servers, apps, logs, env,
- * templates, jobs, backups, metrics; #/server/api/v1.ts). Narrower than
- * `viewPermissions`: an agent gets no more than its tools use.
+ * What the MCP server's read-only tools need (servers, apps, databases,
+ * domains, logs, env, templates, jobs, backups, metrics; #/server/api/v1.ts).
+ * Narrower than `viewPermissions`: an agent gets no more than its tools use.
  */
 const agentReadPermissions = [
 	"server.view",
 	"app.view",
+	"database.view",
 	"backup.view",
 	"monitoring.view",
 ] as const satisfies readonly Permission[];
@@ -464,7 +465,7 @@ export const tokenPresets: TokenPreset[] = [
 		id: "agent-read-only",
 		label: msg({ id: "AI agent (read-only)" }),
 		description: msg({
-			id: "For an MCP client: reads servers, apps, logs, jobs, backups and metrics; changes nothing.",
+			id: "For an MCP client: reads servers, apps, databases, domains, logs, jobs, backups and metrics; changes nothing.",
 		}),
 		permissions: agentReadPermissions,
 	},
@@ -472,9 +473,18 @@ export const tokenPresets: TokenPreset[] = [
 		id: "agent-operator",
 		label: msg({ id: "AI agent (operator)" }),
 		description: msg({
-			id: "For an MCP client: reads everything, creates, deploys, starts, stops and restarts apps and backs them up.",
+			id: "For an MCP client: reads everything, deploys and configures apps, git sources, domains and databases, and runs backups.",
 		}),
-		permissions: [...agentReadPermissions, "app.deploy", "backup.create"],
+		permissions: [
+			...agentReadPermissions,
+			"app.deploy",
+			"app.env.edit",
+			"app.source.manage",
+			"domain.manage",
+			"database.manage",
+			"database.write",
+			"backup.create",
+		],
 	},
 ];
 

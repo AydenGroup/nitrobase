@@ -1,4 +1,6 @@
 {
+	"For an MCP client: reads servers, apps, databases, domains, logs, jobs, backups and metrics; changes nothing.": "Cho client MCP: đọc máy chủ, ứng dụng, cơ sở dữ liệu, tên miền, nhật ký, tác vụ, bản sao lưu và số liệu; không thay đổi gì.",
+	"For an MCP client: reads everything, deploys and configures apps, git sources, domains and databases, and runs backups.": "Cho client MCP: đọc mọi thứ, triển khai và cấu hình ứng dụng, nguồn Git, tên miền, cơ sở dữ liệu và chạy sao lưu.",
 	"Umami": "Umami",
 	"Privacy-friendly, cookie-free web analytics (Google Analytics alternative), on Postgres.": "Phân tích web tôn trọng quyền riêng tư, không cookie (thay thế Google Analytics), dùng Postgres.",
 	"Umami release (image tag)": "Bản phát hành Umami (tag image)",
@@ -2139,9 +2141,7 @@
 	"Starts backups and lists them.": "Chạy sao lưu và xem danh sách bản sao lưu.",
 	"Everything you can do in this team (only the permissions you hold are given).": "Mọi thứ bạn làm được trong nhóm này (chỉ cấp các quyền bạn đang có).",
 	"AI agent (read-only)": "AI agent (chỉ đọc)",
-	"For an MCP client: reads servers, apps, logs, jobs, backups and metrics; changes nothing.": "Cho client MCP: đọc máy chủ, ứng dụng, nhật ký, tác vụ, bản sao lưu và số liệu; không thay đổi gì.",
 	"AI agent (operator)": "AI agent (vận hành)",
-	"For an MCP client: reads everything, creates, deploys, starts, stops and restarts apps and backs them up.": "Cho client MCP: đọc mọi thứ, tạo, triển khai, khởi động, dừng, khởi động lại và sao lưu ứng dụng.",
 	"Server bootstrapped": "Máy chủ đã khởi tạo",
 	"Docker running": "Docker đang chạy",
 	"Traefik running": "Traefik đang chạy",
