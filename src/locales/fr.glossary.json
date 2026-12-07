@@ -1,0 +1,76 @@
+{
+	"terms": [
+		{
+			"concept": "server",
+			"use": "serveur / serveurs",
+			"forbidden": ["\\bservers?\\b"],
+			"flags": "i"
+		},
+		{
+			"concept": "app",
+			"use": "application / applications",
+			"forbidden": ["\\bapps?\\b"],
+			"flags": "i"
+		},
+		{
+			"concept": "backup",
+			"use": "sauvegarde / sauvegarder",
+			"forbidden": ["\\bbackups?\\b", "\\bback up\\b"],
+			"flags": "i"
+		},
+		{
+			"concept": "job",
+			"use": "tâche / tâches",
+			"forbidden": ["\\bjobs?\\b"],
+			"flags": "i"
+		},
+		{
+			"concept": "domain",
+			"use": "domaine / domaines",
+			"forbidden": ["\\bdomains?\\b"],
+			"flags": "i"
+		},
+		{
+			"concept": "team",
+			"use": "équipe / équipes",
+			"forbidden": ["\\bteams?\\b"],
+			"flags": "i"
+		},
+		{
+			"concept": "deploy",
+			"use": "déployer",
+			"forbidden": ["\\bdeploy(s|ed|ing)?\\b"],
+			"flags": "i"
+		},
+		{
+			"concept": "dashboard",
+			"use": "tableau de bord",
+			"forbidden": ["\\bdashboard\\b"],
+			"flags": "i"
+		},
+		{
+			"concept": "database",
+			"use": "base de données / bases de données",
+			"forbidden": ["(?<!→ )\\bdatabases?\\b"],
+			"flags": "i"
+		},
+		{
+			"concept": "settings",
+			"use": "paramètres",
+			"forbidden": ["(?<!Project )(?<!→ )\\bsettings\\b"],
+			"flags": "i"
+		},
+		{
+			"concept": "password",
+			"use": "mot de passe / mots de passe",
+			"forbidden": ["\\bpasswords?\\b"],
+			"flags": "i"
+		},
+		{
+			"concept": "username",
+			"use": "nom d’utilisateur",
+			"forbidden": ["\\busernames?\\b"],
+			"flags": "i"
+		}
+	]
+}

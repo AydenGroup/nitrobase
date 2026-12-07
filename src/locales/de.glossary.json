@@ -1,0 +1,52 @@
+{
+	"terms": [
+		{
+			"concept": "app",
+			"use": "App / Apps",
+			"forbidden": ["\\bAnwendung(en)?\\b"],
+			"flags": "i"
+		},
+		{
+			"concept": "backup",
+			"use": "Backup / Backups",
+			"forbidden": ["\\bDatensicherung(en)?\\b", "\\bSicherungskopie(n)?\\b"],
+			"flags": "i"
+		},
+		{
+			"concept": "deploy (verb)",
+			"use": "bereitstellen",
+			"forbidden": ["\\bdeploy(en|t|ed|ing|s)?\\b(?!-Key)"],
+			"flags": "i"
+		},
+		{
+			"concept": "database",
+			"use": "Datenbank / Datenbanken",
+			"forbidden": ["(?<!→ )\\bdatabases?\\b"],
+			"flags": "i"
+		},
+		{
+			"concept": "settings",
+			"use": "Einstellungen",
+			"forbidden": ["(?<!Project )(?<!→ )\\bsettings\\b"],
+			"flags": "i"
+		},
+		{
+			"concept": "password",
+			"use": "Passwort / Passwörter",
+			"forbidden": ["\\bpasswords?\\b", "\\bKennw(ort|örter)\\b"],
+			"flags": "i"
+		},
+		{
+			"concept": "username",
+			"use": "Benutzername",
+			"forbidden": ["\\busernames?\\b", "\\bNutzername(n)?\\b"],
+			"flags": "i"
+		},
+		{
+			"concept": "sign in / sign out",
+			"use": "Anmelden / Abmelden",
+			"forbidden": ["\\bEinloggen\\b", "\\bAusloggen\\b"],
+			"flags": "i"
+		}
+	]
+}
