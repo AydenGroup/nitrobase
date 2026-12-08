@@ -520,6 +520,7 @@ export interface ErrorParamsMap
 	BACKUP_RESTORE_GIT_CLONE: Record<never, never>;
 	BACKUP_RESTORE_NO_SPEC: Record<never, never>;
 	BACKUP_RESTORE_LOCAL_ONLY: Record<never, never>;
+	RESTORE_VOLUME_NOT_OWNED: { volumes: CodedValue };
 	DRILL_NOT_FOUND: Record<never, never>;
 	DRILL_DISK_SPACE: { needed: CodedValue; free: CodedValue };
 	DRILL_INTERRUPTED: Record<never, never>;
@@ -2253,6 +2254,9 @@ export const errorCodes = {
 	}),
 	BACKUP_RESTORE_LOCAL_ONLY: msg({
 		id: "This backup cannot be restored: a server-folder backup can only be restored on the server that holds it.",
+	}),
+	RESTORE_VOLUME_NOT_OWNED: msg({
+		id: "This backup cannot be restored into a new app or a restore drill: volume {volumes} is external (shared with the original app), and restoring would replace its data. Restore over the app itself instead.",
 	}),
 	DRILL_NOT_FOUND: msg({
 		id: "Restore drill not found",

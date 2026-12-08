@@ -170,12 +170,17 @@ vi.mock("./restore.server", async () => {
 				_session: unknown,
 				_fetched: unknown,
 				_ctx: unknown,
-				report: {
-					dataRestored: (input: unknown) => Promise<void>;
-					databaseLoaded: (input: unknown) => Promise<void>;
+				options: {
+					newApp?: boolean;
+					report: {
+						dataRestored: (input: unknown) => Promise<void>;
+						databaseLoaded: (input: unknown) => Promise<void>;
+					};
 				},
 			) =>
 			async () => {
+				if (!options.newApp) throw new Error("a drill restores a new app");
+				const { report } = options;
 				await report.dataRestored({
 					executor: {},
 					targets: [
@@ -218,7 +223,7 @@ vi.mock("./restore.server", async () => {
 	};
 });
 
-const { runDrill } = await import("./drill.server");
+const { runDrill, staleDrillFilter } = await import("./drill.server");
 
 const backup = {
 	id: "backup-1",
@@ -400,13 +405,34 @@ describe("restore drill job", () => {
 		expect(state.events).toEqual([]);
 	});
 
-	it("keeps the result when the copy cannot be removed (the sweep retries)", async () => {
+	it("fails, loudly, when the copy cannot be removed (the sweep retries)", async () => {
 		state.teardownFails = true;
 		const outcome = await drill();
-		expect(outcome).toEqual({ success: true });
-		expect(finalRow().status).toBe("warning");
+		expect(outcome.success).toBe(false);
+		expect(finalRow()).toMatchObject({
+			status: "failed",
+			errorCode: "DRILL_TEARDOWN_FAILED",
+		});
+		expect(finalRow().checks).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ kind: "cleanup", status: "failed" }),
+			]),
+		);
 		expect(state.deletedApps).toEqual([]);
 		expect(state.logEvents).toContain("drill.teardown_failed");
+		expect(state.events.map((event) => event.id)).toEqual([
+			"backup.drill_failed",
+		]);
+	});
+
+	it("a leftover copy fails even a cancelled drill", async () => {
+		state.teardownFails = true;
+		state.abortDuringRestore = true;
+		await drill();
+		expect(finalRow().status).toBe("failed");
+		expect(state.events.map((event) => event.id)).toEqual([
+			"backup.drill_failed",
+		]);
 	});
 
 	it("never acts on the backed-up app", async () => {
@@ -415,5 +441,18 @@ describe("restore drill job", () => {
 		for (const command of state.commands) {
 			expect(command).not.toContain(PRODUCTION.folder);
 		}
+	});
+});
+
+describe("drill rows left running", () => {
+	it("count as dead when their job's row is gone (pruned), ended, or missing", async () => {
+		const { PgDialect } = await import("drizzle-orm/pg-core");
+		const condition = staleDrillFilter(new Date(0));
+		if (!condition) throw new Error("no condition");
+		const { sql } = new PgDialect().sqlToQuery(condition);
+		expect(sql).toContain('"backup_drills"."deployment_id" is null');
+		expect(sql).toContain('"deployments"."id" is null');
+		expect(sql).toContain('"deployments"."status" in');
+		expect(sql).toContain('"backup_drills"."started_at" <');
 	});
 });

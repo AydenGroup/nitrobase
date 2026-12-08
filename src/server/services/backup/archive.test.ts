@@ -302,6 +302,14 @@ describe("commands", () => {
 		);
 	});
 
+	it("never removes the folder of a running job, however old", () => {
+		const root = "/etc/nitrobase/backup-work";
+		const live = `${root}/drill-a1b2c3d4e5f6`;
+		const command = sweepWorkDirsCommand(root, 361.2, [live], [live]);
+		expect(command).toContain(`-mmin +362 ! -path '${live}' -print`);
+		expect(command).not.toContain(`rm -rf -- '${live}'`);
+	});
+
 	it("lists and removes chosen staging folders only under the root", () => {
 		const root = "/etc/nitrobase/backup-work";
 		expect(listWorkDirsCommand(root)).toContain('[ ! -L "$d" ]');

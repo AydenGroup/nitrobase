@@ -1,4 +1,5 @@
 import { eq } from "drizzle-orm";
+import { parse as parseYaml } from "yaml";
 import { appSourceKindOf } from "#/config/app-sources.ts";
 import { destinationCapabilities } from "#/config/backup-drivers.ts";
 import { jobTitle } from "#/config/job-titles.ts";
@@ -68,6 +69,7 @@ import {
 	ensureToolsImageCommand,
 	extractArchiveCommand,
 	fileDigestCommand,
+	foreignVolumes,
 	listArchiveCommand,
 	MANIFEST_FILE,
 	parseChecksums,
@@ -238,8 +240,17 @@ export function restoreData(
 	session: RcloneSession,
 	fetched: Fetched,
 	ctx: JobContext,
-	report?: RestoreReport,
+	options: {
+		report?: RestoreReport;
+		/**
+		 * Restoring into a new app (clone, drill): every volume it wipes
+		 * must be its own (see `foreignVolumes`). Overwriting the app
+		 * itself restores into its volumes, whatever they are.
+		 */
+		newApp?: boolean;
+	} = {},
 ): BeforeUpHook {
+	const { report } = options;
 	const step: BeforeUpHook = async ({ executor, location, rendered, app }) => {
 		const config = getConfig();
 		const tools = toolsImage();
@@ -259,9 +270,22 @@ export function restoreData(
 
 		// Volume keys → Docker names from the resolved model (compose applies
 		// the project prefix; the rendered model has no names).
-		const volumeNames = composeVolumeNames(
-			await resolvedComposeModel(executor, app, ctx),
-		);
+		const model = await resolvedComposeModel(executor, app, ctx);
+		const volumeNames = composeVolumeNames(model);
+		if (options.newApp) {
+			// Before anything is stopped or wiped: an external (allowlisted)
+			// volume resolves to the original app's data.
+			const foreign = foreignVolumes(
+				model,
+				[...plan.volumes, ...plan.reset_volumes],
+				location.folder,
+			);
+			if (foreign.length) {
+				throw new TemplateError("RESTORE_VOLUME_NOT_OWNED", {
+					volumes: { $list: foreign },
+				});
+			}
+		}
 		const missing = fetched.manifest.members.filter(
 			(member) =>
 				member.kind === "volume" &&
@@ -645,7 +669,9 @@ export async function runRestore(
 			fetched,
 			{
 				clone: input.clone,
-				beforeUp: restoreData(session, fetched, redacting),
+				beforeUp: restoreData(session, fetched, redacting, {
+					newApp: input.clone,
+				}),
 			},
 			redacting,
 		);
@@ -783,7 +809,10 @@ export async function cloneVersionRefusal(
  */
 export async function cloneSource(
 	actor: Actor,
-	backup: BackupRow,
+	backup: Pick<
+		BackupRow,
+		"templateId" | "version" | "customSpecEncrypted" | "appId"
+	>,
 ): Promise<{ templateId: string; custom: CustomComposeSpec | null }> {
 	if (!backup.templateId) {
 		throw new AppError("BACKUP_RESTORE_TEMPLATE_UNKNOWN");
@@ -794,12 +823,13 @@ export async function cloneSource(
 	// stored with the backup (works after the app is deleted), else the
 	// source app's for backups made before that column existed. The
 	// archive's own spec is applied later either way.
-	const source =
-		backup.customSpecEncrypted || !backup.appId
-			? null
-			: await getAppRow(actor, backup.appId).catch(() => null);
+	const source = backup.appId
+		? await getAppRow(actor, backup.appId).catch(() => null)
+		: null;
 	const custom =
-		readCustomSpec(backup) ?? (source && readCustomSpec(source)) ?? null;
+		readCustomSpec(backup) ??
+		(source && !backup.customSpecEncrypted ? readCustomSpec(source) : null) ??
+		null;
 	const kind = appSourceKindOf(
 		(await getTemplateManifest(backup.templateId)).source.type,
 	);
@@ -809,7 +839,35 @@ export async function cloneSource(
 	if (!custom && kind === "custom-compose") {
 		throw new AppError("BACKUP_RESTORE_NO_SPEC");
 	}
+	if (source) await assertNoExternalVolumes(source);
 	return { templateId: backup.templateId, custom };
+}
+
+/**
+ * A new app made from this app would restore into its `external` backup
+ * volumes, which are the original's: refused before anything is created.
+ * Read from the original's deployed compose; the restore checks the new
+ * app's resolved compose again before it wipes anything.
+ */
+async function assertNoExternalVolumes(source: AppRow): Promise<void> {
+	if (!source.composeDeployed) return;
+	const manifest = await getAppManifest(source).catch(() => null);
+	if (!manifest) return;
+	let model: unknown = null;
+	try {
+		model = parseYaml(source.composeDeployed);
+	} catch {
+		return;
+	}
+	const foreign = foreignVolumes(model, [
+		...manifest.backup.volumes,
+		...manifest.backup.reset_volumes,
+	]);
+	if (foreign.length) {
+		throw new TemplateError("RESTORE_VOLUME_NOT_OWNED", {
+			volumes: { $list: foreign },
+		});
+	}
 }
 
 /** Start a restore job: overwrite the backup's app, or clone into a new app. */

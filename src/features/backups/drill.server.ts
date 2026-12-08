@@ -11,7 +11,9 @@ import {
 } from "drizzle-orm";
 import type { BackupDrillStatus, DrillCheck } from "#/config/backup-drill.ts";
 import { destinationCapabilities } from "#/config/backup-drivers.ts";
+import { DATABASE_TEMPLATE_ID } from "#/config/database-engines.ts";
 import { jobTitle } from "#/config/job-titles.ts";
+import { databaseRowRequirements } from "#/config/permissions.ts";
 import { getConfig, hostPaths } from "#/config/server.ts";
 import { db } from "#/db/index.ts";
 import { apps } from "#/db/schema/apps.ts";
@@ -20,7 +22,6 @@ import { deployments } from "#/db/schema/server.ts";
 import {
 	type CommandFailure,
 	run,
-	startAppJob,
 	teardownApp,
 } from "#/features/apps/app-jobs.server.ts";
 import {
@@ -44,6 +45,7 @@ import {
 import type { ServerRow } from "#/features/servers/schema.ts";
 import { getExecutor } from "#/features/servers/servers.server.ts";
 import { requireInstanceId } from "#/features/settings/instance-identity.server.ts";
+import type { CodedValue } from "#/libs/coded.ts";
 import { clip } from "#/libs/format.ts";
 import { audit } from "#/server/services/audit.ts";
 import { toolsCommand } from "#/server/services/backup/archive.ts";
@@ -103,26 +105,61 @@ import type { BackupDrillDTO, BackupRow, DestinationRow } from "./schema";
 
 const DRILL_NAME_SUFFIX = " (restore drill)";
 
-/** Where the copy runs: the requested server, else the app's own. */
+/** What a drill restores from: a backup, or (validating a schedule) the app. */
+type DrillSource = Pick<
+	BackupRow,
+	"templateId" | "version" | "customSpecEncrypted" | "appId" | "serverId"
+>;
+
+/**
+ * Where the copy runs: the requested server, else the app's own. A
+ * server-folder backup lives on the server that made it: that one.
+ */
 async function drillServer(
 	actor: Actor,
-	backup: BackupRow,
-	destination: DestinationRow,
+	source: DrillSource,
+	destination: Pick<DestinationRow, "type">,
 	requested: string | undefined,
 ): Promise<ServerRow> {
-	const source = backup.appId
-		? await getAppRow(actor, backup.appId).catch(() => null)
-		: null;
-	const serverId =
-		requested ?? source?.serverId ?? backup.serverId ?? undefined;
-	// An on-server destination lives on the server that made the backup.
-	if (
-		destinationCapabilities(destination.type).onServer &&
-		serverId !== backup.serverId
-	) {
+	const onServer = destinationCapabilities(destination.type).onServer;
+	let serverId = requested;
+	if (!serverId && onServer) serverId = source.serverId ?? undefined;
+	if (!serverId && source.appId) {
+		serverId = (await getAppRow(actor, source.appId).catch(() => null))
+			?.serverId;
+	}
+	serverId ??= source.serverId ?? undefined;
+	if (onServer && serverId !== source.serverId) {
 		throw new AppError("BACKUP_RESTORE_LOCAL_ONLY");
 	}
 	return pickServer(actor, serverId);
+}
+
+/**
+ * Everything a drill of `source` would be refused for, before anything
+ * exists: the same rules as "restore as a new app" (template, version,
+ * git, compose spec), the server (ready, server-folder backups stay on
+ * their server) and the permissions (a drill creates an app there).
+ */
+export async function assertDrillable(
+	actor: Actor,
+	source: DrillSource,
+	destination: Pick<DestinationRow, "type">,
+	serverId: string | undefined,
+): Promise<{
+	templateId: string;
+	custom: Awaited<ReturnType<typeof cloneSource>>["custom"];
+	server: ServerRow;
+}> {
+	for (const permission of source.templateId === DATABASE_TEMPLATE_ID
+		? databaseRowRequirements("backup.drill")
+		: ["backup.drill" as const]) {
+		assertCanAccess(actor, permission);
+	}
+	const { templateId, custom } = await cloneSource(actor, source);
+	const server = await drillServer(actor, source, destination, serverId);
+	assertCanAccess(actor, server, "app.deploy", "SERVER_NOT_FOUND");
+	return { templateId, custom, server };
 }
 
 /** Start a restore drill of one backup (refused like a restore as a new app). */
@@ -141,8 +178,12 @@ export async function startBackupDrill(
 		throw new AppError("BACKUP_NO_ARCHIVE");
 	}
 	const destination = await getDestinationRow(actor, backup.destinationId);
-	const { templateId, custom } = await cloneSource(actor, backup);
-	const server = await drillServer(actor, backup, destination, input.serverId);
+	const { templateId, custom, server } = await assertDrillable(
+		actor,
+		backup,
+		destination,
+		input.serverId,
+	);
 	const [drill] = await db
 		.insert(backupDrills)
 		.values({
@@ -160,6 +201,7 @@ export async function startBackupDrill(
 		})
 		.returning();
 	let copy: AppRow | null = null;
+	let deploymentId: string;
 	try {
 		copy = await createAppRecord(
 			actor,
@@ -176,37 +218,111 @@ export async function startBackupDrill(
 			{ drillId: drill.id },
 		);
 		const copyId = copy.id;
-		const { deploymentId } = await startAppJob(
-			copy,
-			actor,
-			"backup_drill",
-			jobTitle("backup_drill", { app: backup.appName ?? copy.name }),
+		// Locks the copy only, not the server: a drill can take hours, and
+		// the app's (and other apps') deploys and backups keep running. It
+		// touches nothing shared: its own compose project, volumes, folder
+		// and staging folder; no routes, no link networks. Server-level jobs
+		// about no app (bootstrap, staging cleanup) still wait for it.
+		({ deploymentId } = await startJob(
+			{
+				actor,
+				serverId: copy.serverId,
+				appId: copy.id,
+				type: "backup_drill",
+				title: jobTitle("backup_drill", { app: backup.appName ?? copy.name }),
+				lock: "app",
+			},
 			(ctx) =>
 				runDrill({ drillId: drill.id, backup, destination, copyId }, ctx),
-		);
-		audit({
-			actor,
-			action: "backup.drill",
-			targetType: "backup",
-			targetId: backup.id,
-			meta: {
-				drillId: drill.id,
-				serverId: server.id,
-				trigger: options.trigger,
-			},
-		});
-		await db
-			.update(backupDrills)
-			.set({ deploymentId })
-			.where(eq(backupDrills.id, drill.id));
-		return { drillId: drill.id, deploymentId };
+		));
 	} catch (error) {
-		// Nothing reached the server yet: the rows go, the caller sees why
-		// (a busy server is retried by the scheduler).
+		// The job never started, nothing reached the server: the rows go,
+		// the caller sees why (a busy server is retried by the scheduler).
 		if (copy) await db.delete(apps).where(eq(apps.id, copy.id));
 		await db.delete(backupDrills).where(eq(backupDrills.id, drill.id));
 		throw error;
 	}
+	// The job runs from here: its rows stay whatever happens below (the job
+	// records its deployment id itself and always removes the copy).
+	audit({
+		actor,
+		action: "backup.drill",
+		targetType: "backup",
+		targetId: backup.id,
+		meta: {
+			drillId: drill.id,
+			serverId: server.id,
+			trigger: options.trigger,
+		},
+	});
+	await db
+		.update(backupDrills)
+		.set({ deploymentId })
+		.where(eq(backupDrills.id, drill.id))
+		.catch((error) =>
+			console.warn(
+				`[backups] drill ${drill.id}: deployment id not stored`,
+				error,
+			),
+		);
+	return { drillId: drill.id, deploymentId };
+}
+
+/**
+ * A scheduled drill refused before it could start (the app became a git
+ * app, the server is gone, a permission was revoked…): recorded as a
+ * failed drill and notified, never only logged.
+ */
+export async function recordRefusedDrill(
+	policy: {
+		id: string;
+		teamId: string;
+		userId: string | null;
+		appId: string | null;
+	},
+	backup: BackupRow | null,
+	error: unknown,
+): Promise<void> {
+	const [app] = policy.appId
+		? await db
+				.select({ name: apps.name, serverId: apps.serverId })
+				.from(apps)
+				.where(eq(apps.id, policy.appId))
+				.limit(1)
+		: [];
+	const now = new Date();
+	const [drill] = await db
+		.insert(backupDrills)
+		.values({
+			teamId: policy.teamId,
+			userId: policy.userId,
+			appId: policy.appId,
+			backupId: backup?.id ?? null,
+			policyId: policy.id,
+			trigger: "schedule",
+			status: "failed",
+			appName: backup?.appName ?? app?.name ?? null,
+			backupCreatedAt: backup?.createdAt ?? null,
+			backupPath: backup?.path ?? null,
+			...errorColumns(error),
+			startedAt: now,
+			finishedAt: now,
+			durationMs: 0,
+		})
+		.returning({ id: backupDrills.id });
+	emitEvent({
+		id: "backup.drill_failed",
+		teamId: policy.teamId,
+		userId: null,
+		subject: drill.id,
+		serverId: null,
+		appId: policy.appId,
+		params: {
+			target: backup?.appName ?? app?.name ?? "",
+			date: backup ? { $date: backup.createdAt.toISOString() } : "",
+			error: { $error: errorInfoOf(error) },
+		},
+	});
 }
 
 interface DrillInput {
@@ -408,7 +524,10 @@ export async function runDrill(
 			{
 				clone: true,
 				dataOnly: true,
-				beforeUp: restoreData(session, fetched, deployCtx, report),
+				beforeUp: restoreData(session, fetched, deployCtx, {
+					report,
+					newApp: true,
+				}),
 			},
 			deployCtx,
 		);
@@ -469,11 +588,12 @@ async function removeCopy(
 	} catch (error) {
 		const reason = errorInfoOf(error);
 		ctx.event("drill.teardown_failed", { error: { $error: reason } });
-		// The drill sweep retries it.
+		// A copy of production data left on a server is never a pass: the
+		// drill fails (and notifies); the drill sweep retries the removal.
 		return {
 			kind: "cleanup",
 			name: "copy",
-			status: "warning",
+			status: "failed",
 			reason: coded("DRILL_TEARDOWN_FAILED", { error: { $error: reason } }),
 		};
 	}
@@ -488,11 +608,15 @@ async function finish(
 	failure: unknown,
 ): Promise<JobOutcome> {
 	const config = getConfig();
-	const cancelled = !!ctx.signal?.aborted;
+	const leftover = checks.find(
+		(check) => check.kind === "cleanup" && check.status === "failed",
+	);
+	// A copy left behind fails the drill even after a cancel: never silent.
+	const cancelled = !!ctx.signal?.aborted && !leftover;
 	const verdict = drillStatus(checks);
 	const status: BackupDrillStatus = cancelled
 		? "cancelled"
-		: failure
+		: failure || leftover
 			? "failed"
 			: verdict;
 	const failedCount = checks.filter(
@@ -500,6 +624,12 @@ async function finish(
 	).length;
 	const error =
 		failure ??
+		(leftover?.reason
+			? new AppError(
+					"DRILL_TEARDOWN_FAILED",
+					leftover.reason.params as { error: CodedValue },
+				)
+			: null) ??
 		(status === "failed"
 			? new AppError("DRILL_CHECKS_FAILED", { count: failedCount })
 			: null);
@@ -684,17 +814,7 @@ export async function sweepDrillCopies(): Promise<void> {
 		.select({ id: backupDrills.id })
 		.from(backupDrills)
 		.leftJoin(deployments, eq(deployments.id, backupDrills.deploymentId))
-		.where(
-			and(
-				eq(backupDrills.status, "running"),
-				or(
-					isNull(backupDrills.deploymentId),
-					inArray(deployments.status, ["success", "failed"]),
-				),
-				// Not one being started right now.
-				lt(backupDrills.startedAt, new Date(Date.now() - 10 * 60_000)),
-			),
-		);
+		.where(staleDrillFilter(new Date(Date.now() - 10 * 60_000)));
 	const ids = stale.map((row) => row.id);
 	if (ids.length) {
 		await db
@@ -706,6 +826,23 @@ export async function sweepDrillCopies(): Promise<void> {
 			})
 			.where(inArray(backupDrills.id, ids));
 	}
+}
+
+/**
+ * Drill rows `running` with no live job (joined to `deployments`): no job
+ * yet, a job that ended, or a job whose row was pruned (join NULL). Older
+ * than `before` only, so a drill being started is left alone.
+ */
+export function staleDrillFilter(before: Date) {
+	return and(
+		eq(backupDrills.status, "running"),
+		or(
+			isNull(backupDrills.deploymentId),
+			isNull(deployments.id),
+			inArray(deployments.status, ["success", "failed"]),
+		),
+		lt(backupDrills.startedAt, before),
+	);
 }
 
 /** Boot (after the job recovery) and with the staging sweep. */

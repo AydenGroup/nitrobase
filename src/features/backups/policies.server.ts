@@ -1,10 +1,16 @@
 import { and, eq, isNotNull, isNull } from "drizzle-orm";
+import { DATABASE_TEMPLATE_ID } from "#/config/database-engines.ts";
 import { jobTitle } from "#/config/job-titles.ts";
+import { databaseRowRequirements } from "#/config/permissions.ts";
 import { getConfig } from "#/config/server.ts";
 import { db } from "#/db/index.ts";
 import { backupPolicies } from "#/db/schema/backups.ts";
 import { getAppRow } from "#/features/apps/apps.server.ts";
-import { type Actor, systemActor } from "#/features/auth/access.ts";
+import {
+	type Actor,
+	assertCanAccess,
+	systemActor,
+} from "#/features/auth/access.ts";
 import {
 	isServerBusy,
 	onServerIdle,
@@ -24,7 +30,12 @@ import { audit } from "#/server/services/audit.ts";
 import { schedule, unschedule } from "#/server/services/scheduler.ts";
 import { AppError } from "#/utils/error.ts";
 import { getDestinationRow, pickServer } from "./destinations.server";
-import { newestDrillableBackup, startBackupDrill } from "./drill.server";
+import {
+	assertDrillable,
+	newestDrillableBackup,
+	recordRefusedDrill,
+	startBackupDrill,
+} from "./drill.server";
 
 // Boot wiring lives here with the other backup schedules (and importing
 // drill.server registers its job recovery).
@@ -111,11 +122,53 @@ export async function saveAppPolicy(
 	},
 ): Promise<PolicyDTO> {
 	const app = await getAppRow(actor, input.appId);
-	await getDestinationRow(actor, input.destinationId);
+	const destination = await getDestinationRow(actor, input.destinationId);
 	assertSchedule(input.cron);
-	if (input.drillCron) assertDrillSchedule(input.drillCron);
-	// Drills create and remove a copy on that server.
-	if (input.drillServerId) await pickServer(actor, input.drillServerId);
+	const existing = await appPolicy(app.id);
+	const drillCron =
+		input.drillCron !== undefined
+			? input.drillCron
+			: (existing?.drillCron ?? null);
+	const drillServerId =
+		input.drillServerId !== undefined
+			? input.drillServerId
+			: (existing?.drillServerId ?? null);
+	const drillChanged =
+		drillCron !== (existing?.drillCron ?? null) ||
+		drillServerId !== (existing?.drillServerId ?? null);
+	if (drillChanged) {
+		// Drill settings are the drill permission's (a database's need its
+		// database rule too), not only the schedule editor's.
+		for (const permission of app.templateId === DATABASE_TEMPLATE_ID
+			? databaseRowRequirements("backup.drill")
+			: ["backup.drill" as const]) {
+			assertCanAccess(actor, permission);
+		}
+	}
+	if (
+		drillCron &&
+		(drillChanged || existing?.destinationId !== input.destinationId)
+	) {
+		assertDrillSchedule(drillCron);
+		// Refused now rather than at 3 a.m.: what a drill of this app would
+		// be refused for (newest backup there, else the app itself).
+		const backup = await newestDrillableBackup({
+			appId: app.id,
+			destinationId: destination.id,
+		});
+		await assertDrillable(
+			actor,
+			backup ?? {
+				templateId: app.templateId,
+				version: app.version,
+				customSpecEncrypted: app.customSpecEncrypted,
+				appId: app.id,
+				serverId: app.serverId,
+			},
+			destination,
+			drillServerId ?? undefined,
+		);
+	}
 	const values = {
 		destinationId: input.destinationId,
 		cron: input.cron,
@@ -123,13 +176,10 @@ export async function saveAppPolicy(
 		keepDays: input.keepDays,
 		includeManual: input.includeManual ?? false,
 		enabled: input.enabled,
-		...(input.drillCron !== undefined ? { drillCron: input.drillCron } : {}),
-		...(input.drillServerId !== undefined
-			? { drillServerId: input.drillServerId }
-			: {}),
+		drillCron,
+		drillServerId,
 		updatedAt: new Date(),
 	};
-	const existing = await appPolicy(app.id);
 	const [policy] = existing
 		? await db
 				.update(backupPolicies)
@@ -321,18 +371,23 @@ async function runScheduledDrill(policyId: string): Promise<void> {
 		.from(backupPolicies)
 		.where(eq(backupPolicies.id, policyId))
 		.limit(1);
-	if (!policy?.drillCron || !policy.appId) return;
+	// Drills follow the schedule they belong to: a paused one runs none.
+	if (!policy?.enabled || !policy.drillCron || !policy.appId) return;
 	let serverId: string | null = null;
+	let backup: Awaited<ReturnType<typeof newestDrillableBackup>> = null;
 	try {
 		const actor = systemActor(policy.teamId, policy.userId);
-		const app = await getAppRow(actor, policy.appId);
-		const backup = await newestDrillableBackup(policy);
+		backup = await newestDrillableBackup(policy);
 		if (!backup) {
 			console.info(`[backups] drill of ${policy.id}: no backup to drill yet`);
 			return;
 		}
-		serverId = policy.drillServerId ?? app.serverId;
-		if (isServerBusy(serverId)) throw new AppError("SERVER_BUSY");
+		serverId =
+			policy.drillServerId ??
+			(await getAppRow(actor, policy.appId).catch(() => null))?.serverId ??
+			backup.serverId;
+		// The drill locks only its copy: no busy-server check here, a
+		// SERVER_BUSY from the start (bootstrap, cleanup) waits below.
 		await startBackupDrill(
 			actor,
 			{ backupId: backup.id, serverId: policy.drillServerId ?? undefined },
@@ -347,7 +402,15 @@ async function runScheduledDrill(policyId: string): Promise<void> {
 			enqueue(serverId, policy.id, "drill");
 			return;
 		}
-		console.error(`[backups] scheduled drill of ${policy.id} failed`, error);
+		// Refused (template, version, server, permission…): a failed drill
+		// the owner is notified of, not just a log line.
+		console.error(`[backups] scheduled drill of ${policy.id} refused`, error);
+		await recordRefusedDrill(policy, backup, error).catch((recordError) =>
+			console.error(
+				`[backups] could not record the refused drill of ${policy.id}`,
+				recordError,
+			),
+		);
 	}
 }
 
@@ -392,7 +455,7 @@ function refreshSchedule(policy: PolicyRow): void {
 /** Drills run on their own cron (`drill:<policyId>`), set or not. */
 export function refreshDrillSchedule(policy: PolicyRow): void {
 	unschedule(drillJobName(policy.id));
-	if (!policy.drillCron || policy.target !== "app") return;
+	if (!policy.enabled || !policy.drillCron || policy.target !== "app") return;
 	schedule(drillJobName(policy.id), policy.drillCron, () =>
 		runScheduledDrill(policy.id),
 	);
@@ -432,7 +495,12 @@ async function registerDrillSchedules(now: Date): Promise<void> {
 	const policies = await db
 		.select()
 		.from(backupPolicies)
-		.where(isNotNull(backupPolicies.drillCron));
+		.where(
+			and(
+				eq(backupPolicies.enabled, true),
+				isNotNull(backupPolicies.drillCron),
+			),
+		);
 	for (const policy of policies) {
 		try {
 			refreshDrillSchedule(policy);

@@ -90,11 +90,18 @@ export async function sweepStaleWorkDirs(
 					)
 			).filter((row) => row.workDir && !activeWorkDirs.has(row.workDir))
 		: [];
+	// Folders of jobs running now (this process's, and the ones recorded as
+	// running) stay, however old: jobs of other apps (a drill runs beside
+	// them) sweep the same root.
+	const live = serverId
+		? await inUseWorkDirs(serverId)
+		: new Set(activeWorkDirs);
 	const result = await executor.exec(
 		sweepWorkDirsCommand(
 			hostPaths().backupWork,
 			maxJobMs / 60_000 + 1,
 			dead.map((row) => row.workDir as string),
+			[...live],
 		),
 	);
 	if (result.exitCode !== 0) {

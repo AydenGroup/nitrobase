@@ -218,6 +218,36 @@ export function restoreTargets(
 	return { targets, skipped };
 }
 
+/**
+ * Volumes (compose keys) a restore into a new app would not own: declared
+ * `external`, or (with `folder`) named outside the app's compose project.
+ * Restoring wipes each target first: into one of these it would wipe
+ * another app's data (e.g. the original's).
+ */
+export function foreignVolumes(
+	model: unknown,
+	keys: readonly string[],
+	folder?: string,
+): string[] {
+	const volumes =
+		(model as { volumes?: Record<string, unknown> } | null)?.volumes ?? {};
+	return [...new Set(keys)].filter((key) => {
+		const entry = volumes[key];
+		if (!entry || typeof entry !== "object") return false;
+		const { external, name } = entry as { external?: unknown; name?: unknown };
+		if (
+			external === true ||
+			external === "true" ||
+			(typeof external === "object" && external !== null)
+		) {
+			return true;
+		}
+		return (
+			!!folder && typeof name === "string" && !name.startsWith(`${folder}_`)
+		);
+	});
+}
+
 export interface ArchiveEntry {
 	type: string;
 	path: string;
@@ -484,15 +514,25 @@ export function sweepWorkDirsCommand(
 	minutes: number,
 	/** Folders of finished/interrupted jobs: removed whatever their age. */
 	deadDirs: string[] = [],
+	/**
+	 * Folders of jobs running now: kept whatever their age (a restore drill
+	 * can outlast the age limit without writing to its folder).
+	 */
+	liveDirs: string[] = [],
 ): string {
 	const age = Math.max(1, Math.ceil(minutes));
 	const dead = deadDirs
 		.filter((dir) => isRemovableWorkDir(dir, root))
+		.filter((dir) => !liveDirs.includes(dir))
 		.map((dir) => `[ -d ${q(dir)} ] && echo ${q(dir)} && rm -rf -- ${q(dir)}`);
+	const keep = liveDirs
+		.filter((dir) => isRemovableWorkDir(dir, root))
+		.map((dir) => ` ! -path ${q(dir)}`)
+		.join("");
 	// Prints every removed folder (one per line) for the log.
 	return [
 		`[ -d ${q(root)} ] || exit 0`,
-		`find ${q(root)} -mindepth 1 -maxdepth 1 -type d -mmin +${age} -print -exec rm -rf -- {} +`,
+		`find ${q(root)} -mindepth 1 -maxdepth 1 -type d -mmin +${age}${keep} -print -exec rm -rf -- {} +`,
 		...dead,
 		"true",
 	].join("\n");
