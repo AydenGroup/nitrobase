@@ -536,6 +536,7 @@ export interface ErrorParamsMap
 	DRILL_CHECKS_TRUNCATED: { count: number };
 	DRILL_TEARDOWN_FAILED: { error: CodedValue };
 	DRILL_POLICY_REQUIRED: Record<never, never>;
+	DRILL_CHECKS_FAILED: { count: number };
 	BACKUP_DRILL_TOO_FREQUENT: { minutes: number };
 	SETUP_ROOT_REQUIRED: Record<never, never>;
 	SETUP_DISTRO_UNSUPPORTED: { distro: string; supported: CodedValue };
@@ -2301,6 +2302,9 @@ export const errorCodes = {
 	}),
 	DRILL_POLICY_REQUIRED: msg({
 		id: "Save a backup schedule first: scheduled restore drills use its destination.",
+	}),
+	DRILL_CHECKS_FAILED: msg({
+		id: "{count, plural, one {# check} other {# checks}} of the restored copy did not match the backup.",
 	}),
 	BACKUP_DRILL_TOO_FREQUENT: msg({
 		id: "Restore drills can run at most every {minutes} minutes.",

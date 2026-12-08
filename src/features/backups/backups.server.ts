@@ -7,6 +7,7 @@ import { db } from "#/db/index.ts";
 import { apps } from "#/db/schema/apps.ts";
 import {
 	backupDestinations,
+	backupDrills,
 	backupPolicies,
 	backups,
 } from "#/db/schema/backups.ts";
@@ -673,7 +674,7 @@ export async function listBackups(
 		where.push(eq(backups.destinationId, filters.destinationId));
 	if (filters.status) where.push(eq(backups.status, filters.status));
 	if (filters.kind) where.push(eq(backups.kind, filters.kind));
-	return db
+	const rows = await db
 		.select(backupColumns)
 		.from(backups)
 		.leftJoin(
@@ -683,6 +684,31 @@ export async function listBackups(
 		.where(and(...where))
 		.orderBy(desc(backups.createdAt))
 		.limit(500);
+	const drills = await lastDrills(rows.map((row) => row.id));
+	return rows.map((row) => ({ ...row, lastDrill: drills.get(row.id) ?? null }));
+}
+
+/** Newest restore drill of each backup (shown next to "archive verified"). */
+async function lastDrills(
+	backupIds: string[],
+): Promise<Map<string, NonNullable<BackupDTO["lastDrill"]>>> {
+	if (backupIds.length === 0) return new Map();
+	const rows = await db
+		.selectDistinctOn([backupDrills.backupId], {
+			backupId: backupDrills.backupId,
+			id: backupDrills.id,
+			status: backupDrills.status,
+			startedAt: backupDrills.startedAt,
+			finishedAt: backupDrills.finishedAt,
+		})
+		.from(backupDrills)
+		.where(inArray(backupDrills.backupId, backupIds))
+		.orderBy(backupDrills.backupId, desc(backupDrills.startedAt));
+	return new Map(
+		rows.flatMap(({ backupId, ...drill }) =>
+			backupId ? [[backupId, drill] as const] : [],
+		),
+	);
 }
 
 export async function getBackupRow(

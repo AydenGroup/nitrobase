@@ -85,7 +85,14 @@ describe("drill copies are filtered out of app queries", () => {
 				const where = query.includes(".where(")
 					? query.slice(query.indexOf(".where("))
 					: "";
-				if (query.includes("notDrillApp()") || BY_ID.test(where)) continue;
+				if (
+					query.includes("notDrillApp()") ||
+					// The drill sweep: drill copies only, on purpose.
+					query.includes("isNotNull(apps.drillId)") ||
+					BY_ID.test(where)
+				) {
+					continue;
+				}
 				const reviewed = Object.keys(REVIEWED).some((key) => {
 					const [keyFile, marker] = [
 						key.slice(0, key.indexOf("#")),

@@ -40,7 +40,10 @@ import {
 } from "#/features/deployments/deployments.server.ts";
 import { getExecutor } from "#/features/servers/servers.server.ts";
 import { requireInstanceId } from "#/features/settings/instance-identity.server.ts";
-import { backupDatabaseService } from "#/features/templates/schema.ts";
+import {
+	backupDatabaseService,
+	type CustomComposeSpec,
+} from "#/features/templates/schema.ts";
 import { getTemplateManifest } from "#/features/templates/templates.server.ts";
 import type { ErrorInfo } from "#/libs/coded.ts";
 import { clip } from "#/libs/format.ts";
@@ -117,14 +120,17 @@ import type {
  */
 
 /** The archive itself is bad (checksum, listing, manifest): mark it corrupt. */
-class ArchiveIntegrityError extends AppError<"ARCHIVE_CORRUPT"> {
+export class ArchiveIntegrityError extends AppError<"ARCHIVE_CORRUPT"> {
 	constructor(reason: ErrorInfo) {
 		super("ARCHIVE_CORRUPT", { reason: { $error: reason } });
 		this.name = "ArchiveIntegrityError";
 	}
 }
 
-async function markCorrupt(backup: BackupRow, error: unknown): Promise<void> {
+export async function markCorrupt(
+	backup: BackupRow,
+	error: unknown,
+): Promise<void> {
 	await db
 		.update(backups)
 		.set({ status: "corrupt", ...errorColumns(error), verifiedAt: null })
@@ -750,7 +756,7 @@ export async function restoreClonePreview(
  * policy refuses): refused before any job, with a way forward. Restoring
  * over the existing app redeploys its pinned commit and stays possible.
  */
-async function cloneVersionRefusal(
+export async function cloneVersionRefusal(
 	backup: Pick<BackupRow, "templateId" | "version">,
 ): Promise<ErrorInfo | null> {
 	if (!backup.templateId) return null;
@@ -768,6 +774,42 @@ async function cloneVersionRefusal(
 				minVersion,
 			})
 		: null;
+}
+
+/**
+ * What a new app made from `backup` is built from (restore as a new app,
+ * restore drill), or the coded refusal: unknown template, a version below
+ * the template's minimum, a git app, a custom compose without its spec.
+ */
+export async function cloneSource(
+	actor: Actor,
+	backup: BackupRow,
+): Promise<{ templateId: string; custom: CustomComposeSpec | null }> {
+	if (!backup.templateId) {
+		throw new AppError("BACKUP_RESTORE_TEMPLATE_UNKNOWN");
+	}
+	const refused = await cloneVersionRefusal(backup);
+	if (refused) throw templateError(refused);
+	// A custom-compose app's routes come from its compose spec: the one
+	// stored with the backup (works after the app is deleted), else the
+	// source app's for backups made before that column existed. The
+	// archive's own spec is applied later either way.
+	const source =
+		backup.customSpecEncrypted || !backup.appId
+			? null
+			: await getAppRow(actor, backup.appId).catch(() => null);
+	const custom =
+		readCustomSpec(backup) ?? (source && readCustomSpec(source)) ?? null;
+	const kind = appSourceKindOf(
+		(await getTemplateManifest(backup.templateId)).source.type,
+	);
+	if (kind === "git") {
+		throw new AppError("BACKUP_RESTORE_GIT_CLONE");
+	}
+	if (!custom && kind === "custom-compose") {
+		throw new AppError("BACKUP_RESTORE_NO_SPEC");
+	}
+	return { templateId: backup.templateId, custom };
 }
 
 /** Start a restore job: overwrite the backup's app, or clone into a new app. */
@@ -788,31 +830,9 @@ export async function startRestore(
 		app = await getAppRow(actor, backup.appId);
 		assertDeleteConfirmation(app, input.confirmName);
 	} else {
-		if (!backup.templateId) {
-			throw new AppError("BACKUP_RESTORE_TEMPLATE_UNKNOWN");
-		}
-		const refused = await cloneVersionRefusal(backup);
-		if (refused) throw templateError(refused);
-		// A custom-compose app's routes come from its compose spec: the one
-		// stored with the backup (works after the app is deleted), else the
-		// source app's for backups made before that column existed. The
-		// archive's own spec is applied later either way.
-		const source =
-			backup.customSpecEncrypted || !backup.appId
-				? null
-				: await getAppRow(actor, backup.appId).catch(() => null);
-		const custom = readCustomSpec(backup) ?? (source && readCustomSpec(source));
-		const kind = appSourceKindOf(
-			(await getTemplateManifest(backup.templateId)).source.type,
-		);
-		if (kind === "git") {
-			throw new AppError("BACKUP_RESTORE_GIT_CLONE");
-		}
-		if (!custom && kind === "custom-compose") {
-			throw new AppError("BACKUP_RESTORE_NO_SPEC");
-		}
+		const { templateId, custom } = await cloneSource(actor, backup);
 		app = await createAppRecord(actor, {
-			templateId: backup.templateId,
+			templateId,
 			serverId: input.serverId,
 			name: input.name,
 			version: backup.version ?? undefined,

@@ -8,7 +8,7 @@ import type {
 } from "#/features/servers/schema.ts";
 import { branded } from "#/libs/brand.ts";
 import type { StatusTone } from "#/theme/tokens.ts";
-import type { BACKUP_STATUSES } from "./enums.ts";
+import type { BACKUP_DRILL_STATUSES, BACKUP_STATUSES } from "./enums.ts";
 import { lookup } from "./labels.ts";
 
 export interface StatusMeta {
@@ -236,6 +236,8 @@ export const jobTypes = {
 	panel_backup: branded(msg({ id: "{appName} backup" })),
 	app_recover: msg({ id: "Recover services" }),
 	backup_verify: msg({ id: "Verify backup" }),
+	backup_drill: msg({ id: "Restore drill" }),
+	backup_drill_cleanup: msg({ id: "Remove restore drill copy" }),
 	workdir_sweep: msg({ id: "Clean up leftovers" }),
 	network_migration: msg({ id: "Proxy network update" }),
 	app_task: msg({ id: "Scheduled task" }),
@@ -267,7 +269,12 @@ export const sessionJobTypes = new Set(["terminal", "app_terminal"]);
  * Job types that notify through their own catalog events instead of the
  * generic `job.<type>.*` ones (scheduled tasks: `task.failed`).
  */
-export const jobTypesWithOwnEvents = new Set(["app_task", "app_build"]);
+export const jobTypesWithOwnEvents = new Set([
+	"app_task",
+	"app_build",
+	// backup.drill_failed / backup.drill_passed, with the drill's result.
+	"backup_drill",
+]);
 
 /** Scheduled task run status registry (M8). */
 export const taskRunStatuses: Record<
@@ -318,4 +325,16 @@ export const backupStatuses: Record<
 	success: { label: msg({ id: "Success" }), tone: "success" },
 	failed: { label: msg({ id: "Failed" }), tone: "danger" },
 	corrupt: { label: msg({ id: "Corrupt" }), tone: "danger" },
+};
+
+/** Restore drill status registry. */
+export const backupDrillStatuses: Record<
+	(typeof BACKUP_DRILL_STATUSES)[number],
+	StatusMeta
+> = {
+	running: { label: msg({ id: "Running" }), tone: "progress", busy: true },
+	passed: { label: msg({ id: "Passed" }), tone: "success" },
+	warning: { label: msg({ id: "Passed with warnings" }), tone: "warning" },
+	failed: { label: msg({ id: "Failed" }), tone: "danger" },
+	cancelled: { label: msg({ id: "Cancelled" }), tone: "neutral" },
 };

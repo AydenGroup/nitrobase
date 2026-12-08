@@ -18,6 +18,7 @@ vi.mock("#/features/cloud-sync/import.server.ts", () => ({}));
 vi.mock("#/features/backups/policies.server.ts", () => ({
 	registerBackupSchedules: track("backupSchedules"),
 	registerBackupWorkSweep: track("workSweep"),
+	registerDrillSweep: track("drillSweep"),
 }));
 vi.mock("#/features/deployments/deployments.server.ts", () => ({
 	recoverOrphanedJobs: vi.fn(async () => {
@@ -87,6 +88,7 @@ describe("startup plugin", () => {
 			"notifications",
 			"platformSchedules",
 			"workSweep",
+			"drillSweep",
 			"monitoring",
 			"networkMigration",
 			"updateCheck",

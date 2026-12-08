@@ -1,4 +1,4 @@
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNotNull, isNull } from "drizzle-orm";
 import { jobTitle } from "#/config/job-titles.ts";
 import { getConfig } from "#/config/server.ts";
 import { db } from "#/db/index.ts";
@@ -24,6 +24,12 @@ import { audit } from "#/server/services/audit.ts";
 import { schedule, unschedule } from "#/server/services/scheduler.ts";
 import { AppError } from "#/utils/error.ts";
 import { getDestinationRow, pickServer } from "./destinations.server";
+import { newestDrillableBackup, startBackupDrill } from "./drill.server";
+
+// Boot wiring lives here with the other backup schedules (and importing
+// drill.server registers its job recovery).
+export { registerDrillSweep } from "./drill.server";
+
 import { appPolicy, startAppBackup } from "./jobs.server";
 import {
 	listWorkDirs,
@@ -35,6 +41,7 @@ import type { PolicyDTO, PolicyRow } from "./schema";
 import { startPanelBackup } from "./self-backup.server";
 
 const jobName = (policyId: string) => `backup:${policyId}`;
+const drillJobName = (policyId: string) => `drill:${policyId}`;
 
 function toDTO(policy: PolicyRow): PolicyDTO {
 	const next = policy.enabled ? nextRunAt(policy.cron) : null;
@@ -50,6 +57,10 @@ function toDTO(policy: PolicyRow): PolicyDTO {
 		enabled: policy.enabled,
 		lastRunAt: policy.lastRunAt,
 		nextRunAt: next,
+		drillCron: policy.drillCron,
+		drillServerId: policy.drillServerId,
+		drillLastRunAt: policy.drillLastRunAt,
+		drillNextRunAt: policy.drillCron ? nextRunAt(policy.drillCron) : null,
 	};
 }
 
@@ -60,6 +71,17 @@ function assertSchedule(cron: string): void {
 	const min = getConfig().BACKUP_MIN_INTERVAL_MINUTES;
 	if (minIntervalMinutes(cron) < min) {
 		throw new AppError("BACKUP_POLICY_TOO_FREQUENT", { minutes: min });
+	}
+}
+
+/** A drill restores a whole copy: its own, longer minimum interval. */
+export function assertDrillSchedule(cron: string): void {
+	if (!isValidCron(cron)) {
+		throw new AppError("BACKUP_POLICY_CRON_INVALID", { cron });
+	}
+	const min = getConfig().BACKUP_DRILL_MIN_INTERVAL_MINUTES;
+	if (minIntervalMinutes(cron) < min) {
+		throw new AppError("BACKUP_DRILL_TOO_FREQUENT", { minutes: min });
 	}
 }
 
@@ -82,11 +104,18 @@ export async function saveAppPolicy(
 		keepDays: number | null;
 		includeManual?: boolean;
 		enabled: boolean;
+		/** Omitted: unchanged; null: drills off. */
+		drillCron?: string | null;
+		/** Omitted: unchanged; null: the app's own server. */
+		drillServerId?: string | null;
 	},
 ): Promise<PolicyDTO> {
 	const app = await getAppRow(actor, input.appId);
 	await getDestinationRow(actor, input.destinationId);
 	assertSchedule(input.cron);
+	if (input.drillCron) assertDrillSchedule(input.drillCron);
+	// Drills create and remove a copy on that server.
+	if (input.drillServerId) await pickServer(actor, input.drillServerId);
 	const values = {
 		destinationId: input.destinationId,
 		cron: input.cron,
@@ -94,6 +123,10 @@ export async function saveAppPolicy(
 		keepDays: input.keepDays,
 		includeManual: input.includeManual ?? false,
 		enabled: input.enabled,
+		...(input.drillCron !== undefined ? { drillCron: input.drillCron } : {}),
+		...(input.drillServerId !== undefined
+			? { drillServerId: input.drillServerId }
+			: {}),
 		updatedAt: new Date(),
 	};
 	const existing = await appPolicy(app.id);
@@ -113,12 +146,17 @@ export async function saveAppPolicy(
 				})
 				.returning();
 	refreshSchedule(policy);
+	refreshDrillSchedule(policy);
 	audit({
 		actor,
 		action: "backup.policy.save",
 		targetType: "app",
 		targetId: app.id,
-		meta: { cron: input.cron, enabled: input.enabled },
+		meta: {
+			cron: input.cron,
+			enabled: input.enabled,
+			drillCron: policy.drillCron,
+		},
 	});
 	return toDTO(policy);
 }
@@ -196,6 +234,8 @@ export async function savePanelPolicy(
 
 interface Waiting {
 	policyId: string;
+	/** A scheduled backup, or a scheduled restore drill. */
+	kind: "backup" | "drill";
 	since: number;
 }
 
@@ -262,17 +302,63 @@ async function runScheduledPolicy(policyId: string): Promise<void> {
 			.where(eq(backupPolicies.id, policy.id));
 	} catch (error) {
 		if (error instanceof AppError && error.code === "SERVER_BUSY" && serverId) {
-			enqueue(serverId, policy.id);
+			enqueue(serverId, policy.id, "backup");
 			return;
 		}
 		console.error(`[backups] scheduled run of ${policy.id} failed`, error);
 	}
 }
 
-function enqueue(serverId: string, policyId: string): void {
+/**
+ * Scheduled restore drill of the policy's newest successful backup (on the
+ * policy's destination), as the policy owner, on the drill server (default:
+ * the app's). Same busy-server wait as scheduled backups. No backup yet:
+ * nothing to drill, nothing recorded.
+ */
+async function runScheduledDrill(policyId: string): Promise<void> {
+	const [policy] = await db
+		.select()
+		.from(backupPolicies)
+		.where(eq(backupPolicies.id, policyId))
+		.limit(1);
+	if (!policy?.drillCron || !policy.appId) return;
+	let serverId: string | null = null;
+	try {
+		const actor = systemActor(policy.teamId, policy.userId);
+		const app = await getAppRow(actor, policy.appId);
+		const backup = await newestDrillableBackup(policy);
+		if (!backup) {
+			console.info(`[backups] drill of ${policy.id}: no backup to drill yet`);
+			return;
+		}
+		serverId = policy.drillServerId ?? app.serverId;
+		if (isServerBusy(serverId)) throw new AppError("SERVER_BUSY");
+		await startBackupDrill(
+			actor,
+			{ backupId: backup.id, serverId: policy.drillServerId ?? undefined },
+			{ trigger: "schedule", policyId: policy.id },
+		);
+		await db
+			.update(backupPolicies)
+			.set({ drillLastRunAt: new Date() })
+			.where(eq(backupPolicies.id, policy.id));
+	} catch (error) {
+		if (error instanceof AppError && error.code === "SERVER_BUSY" && serverId) {
+			enqueue(serverId, policy.id, "drill");
+			return;
+		}
+		console.error(`[backups] scheduled drill of ${policy.id} failed`, error);
+	}
+}
+
+function enqueue(
+	serverId: string,
+	policyId: string,
+	kind: Waiting["kind"],
+): void {
 	const list = queue.waiting.get(serverId) ?? [];
-	if (!list.some((item) => item.policyId === policyId)) {
-		list.push({ policyId, since: Date.now() });
+	if (!list.some((item) => item.policyId === policyId && item.kind === kind)) {
+		list.push({ policyId, kind, since: Date.now() });
 	}
 	queue.waiting.set(serverId, list);
 	if (!queue.listening) {
@@ -284,11 +370,13 @@ function enqueue(serverId: string, policyId: string): void {
 			if (!waiting?.length) queue.waiting.delete(idleServerId);
 			if (Date.now() - next.since > getConfig().BACKUP_BUSY_MAX_WAIT_MS) {
 				console.error(
-					`[backups] gave up on ${next.policyId}: server busy for too long`,
+					`[backups] gave up on ${next.kind} ${next.policyId}: server busy for too long`,
 				);
 				return;
 			}
-			await runScheduledPolicy(next.policyId);
+			await (next.kind === "drill" ? runScheduledDrill : runScheduledPolicy)(
+				next.policyId,
+			);
 		});
 	}
 }
@@ -298,6 +386,15 @@ function refreshSchedule(policy: PolicyRow): void {
 	if (!policy.enabled) return;
 	schedule(jobName(policy.id), policy.cron, () =>
 		runScheduledPolicy(policy.id),
+	);
+}
+
+/** Drills run on their own cron (`drill:<policyId>`), set or not. */
+export function refreshDrillSchedule(policy: PolicyRow): void {
+	unschedule(drillJobName(policy.id));
+	if (!policy.drillCron || policy.target !== "app") return;
+	schedule(drillJobName(policy.id), policy.drillCron, () =>
+		runScheduledDrill(policy.id),
 	);
 }
 
@@ -325,6 +422,36 @@ export async function registerBackupSchedules(): Promise<void> {
 			}
 		} catch (error) {
 			console.error(`[backups] could not schedule ${policy.id}`, error);
+		}
+	}
+	await registerDrillSchedules(now);
+}
+
+/** Boot: drill schedules, and at most one missed drill per policy. */
+async function registerDrillSchedules(now: Date): Promise<void> {
+	const policies = await db
+		.select()
+		.from(backupPolicies)
+		.where(isNotNull(backupPolicies.drillCron));
+	for (const policy of policies) {
+		try {
+			refreshDrillSchedule(policy);
+			const missed =
+				policy.drillCron &&
+				missedRunAt({
+					cron: policy.drillCron,
+					lastRunAt: policy.drillLastRunAt,
+					createdAt: policy.updatedAt,
+					now,
+				});
+			if (missed && getConfig().BACKUP_DRILL_CATCH_UP) {
+				console.info(
+					`[backups] catching up the drill of ${policy.id} (missed ${missed.toISOString()})`,
+				);
+				void runScheduledDrill(policy.id);
+			}
+		} catch (error) {
+			console.error(`[backups] could not schedule drill ${policy.id}`, error);
 		}
 	}
 }

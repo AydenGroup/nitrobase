@@ -13,7 +13,9 @@ export type DrillCheckKind =
 	| "volume"
 	| "path"
 	| "database"
-	| "table";
+	| "table"
+	/** Removing the throwaway copy afterwards. */
+	| "cleanup";
 
 /**
  * `warning`: done, but not cleanly (the database loaded with SQL errors).
