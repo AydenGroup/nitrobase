@@ -2,7 +2,7 @@
   "name": "nitrobase",
   "homepage": "https://nitrobase.app",
   "license": "FSL-1.1-ALv2",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "imports": {
