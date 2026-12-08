@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq, isNotNull } from "drizzle-orm";
 import { parse as parseYaml } from "yaml";
 import { matchFailureSignature } from "#/config/failure-signatures.ts";
 import type { JobLogEvent } from "#/config/job-log-events.ts";
@@ -2582,6 +2582,18 @@ export async function assertCanCancelJob(
 	actor: Actor,
 	job: { appId: string | null },
 ): Promise<void> {
-	if (job.appId) await getAppRow(actor, job.appId, "app.deploy");
-	else assertCanAccess(actor, "server.manage");
+	if (!job.appId) {
+		assertCanAccess(actor, "server.manage");
+		return;
+	}
+	const [copy] = await db
+		.select({ teamId: apps.teamId, drillId: apps.drillId })
+		.from(apps)
+		.where(and(eq(apps.id, job.appId), isNotNull(apps.drillId)))
+		.limit(1);
+	// A restore drill's copy (hidden from getAppRow): who runs drills may
+	// cancel one; its teardown still runs.
+	if (copy?.drillId) {
+		assertCanAccess(actor, copy, "backup.drill", "APP_NOT_FOUND");
+	} else await getAppRow(actor, job.appId, "app.deploy");
 }
