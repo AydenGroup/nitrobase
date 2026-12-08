@@ -171,12 +171,14 @@ export const permissions = {
 	]),
 	// Its own permission (not backup.restore): a drill restores into a
 	// throwaway copy it removes again, the app and its data stay as they are.
+	// The copy is an app deployed on a server (and its job is cancelled
+	// like a deploy): usable only with app.deploy.
 	"backup.drill": needs(
 		"backups",
 		msg({
 			id: "Run restore drills (restore into a throwaway copy, compare, remove it)",
 		}),
-		["backup.view", "app.view"],
+		["backup.view", "app.view", "app.deploy"],
 	),
 	"backup.delete": needs("backups", msg({ id: "Delete backups" }), [
 		"backup.view",
