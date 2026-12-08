@@ -1272,6 +1272,12 @@ export async function runDeploy(
 		 * longer name once the new one went live).
 		 */
 		pin?: PinnedVersion;
+		/**
+		 * Stop after `beforeUp` (a restore drill): no `up`, routes, health
+		 * wait, dependents or source follow-up. Only what `beforeUp` started
+		 * runs; the app is left `stopped`.
+		 */
+		dataOnly?: boolean;
 	} = {},
 ): Promise<JobOutcome> {
 	const [row] = await db.select().from(apps).where(eq(apps.id, appId)).limit(1);
@@ -1393,6 +1399,10 @@ export async function runDeploy(
 		await markInitialised(app, rendered.values);
 		if (options.beforeUp) {
 			await options.beforeUp({ executor, location, rendered, app });
+		}
+		if (options.dataOnly) {
+			await setStatus(app.id, { status: "stopped", ...lastErrorColumns(null) });
+			return { success: true };
 		}
 		// Which containers `up` recreates or (re)starts (BUG-023).
 		const before = await readIdentities(executor, location, ctx);

@@ -167,6 +167,57 @@ export function verifyManifest(
 	return manifest;
 }
 
+/** Where a restore puts one member tar. */
+export interface RestoreTarget {
+	/** Member path in the archive (`volumes/0.tar`). */
+	member: string;
+	/** Docker volume name, or the absolute app path. */
+	target: string;
+	/** Compose volume key or app-folder path, as the template names it. */
+	source: string;
+	volume: boolean;
+}
+
+/**
+ * The members a restore loads and where (pure): app paths and volumes the
+ * template's backup plan still lists; the others are skipped (`target`
+ * empty when a volume is not in the compose file).
+ */
+export function restoreTargets(
+	members: BackupManifest["members"],
+	plan: { paths: readonly string[]; volumes: readonly string[] },
+	volumeNames: Record<string, string>,
+	appRoot: string,
+): { targets: RestoreTarget[]; skipped: RestoreTarget[] } {
+	const targets: RestoreTarget[] = [];
+	const skipped: RestoreTarget[] = [];
+	for (const member of members) {
+		if (!member.source) continue;
+		if (member.kind === "path") {
+			const item = {
+				member: member.path,
+				target: `${appRoot}/${member.source}`,
+				source: member.source,
+				volume: false,
+			};
+			(plan.paths.includes(member.source) ? targets : skipped).push(item);
+		}
+		if (member.kind === "volume") {
+			const name = volumeNames[member.source];
+			const item = {
+				member: member.path,
+				target: name ?? "",
+				source: member.source,
+				volume: true,
+			};
+			(name && plan.volumes.includes(member.source) ? targets : skipped).push(
+				item,
+			);
+		}
+	}
+	return { targets, skipped };
+}
+
 export interface ArchiveEntry {
 	type: string;
 	path: string;

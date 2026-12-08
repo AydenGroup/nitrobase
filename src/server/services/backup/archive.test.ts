@@ -21,10 +21,55 @@ import {
 	parseWorkDirListing,
 	removeWorkDirsCommand,
 	restoreSourceCommand,
+	restoreTargets,
 	sizesCommand,
 	sweepWorkDirsCommand,
 	verifyManifest,
 } from "./archive";
+
+describe("restoreTargets", () => {
+	const member = (path: string, kind: "path" | "volume", source: string) => ({
+		path,
+		kind,
+		source,
+		sha256: "a".repeat(64),
+		size: 1,
+	});
+
+	it("restores what the plan lists, skips the rest", () => {
+		const { targets, skipped } = restoreTargets(
+			[
+				member("files/0.tar", "path", "pb_data"),
+				member("files/1.tar", "path", "gone"),
+				member("volumes/0.tar", "volume", "data"),
+				member("volumes/1.tar", "volume", "old"),
+				member("volumes/2.tar", "volume", "unlisted"),
+			],
+			{ paths: ["pb_data"], volumes: ["data", "old"] },
+			{ data: "app-1_data", unlisted: "app-1_unlisted" },
+			"/opt/apps/app-1",
+		);
+		expect(targets).toEqual([
+			{
+				member: "files/0.tar",
+				target: "/opt/apps/app-1/pb_data",
+				source: "pb_data",
+				volume: false,
+			},
+			{
+				member: "volumes/0.tar",
+				target: "app-1_data",
+				source: "data",
+				volume: true,
+			},
+		]);
+		expect(skipped.map((item) => item.source)).toEqual([
+			"gone",
+			"old",
+			"unlisted",
+		]);
+	});
+});
 
 const sha = (char: string) => char.repeat(64);
 const base = {

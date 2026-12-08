@@ -70,11 +70,14 @@ import {
 	parseChecksums,
 	parseFileDigest,
 	parseTarListing,
+	type RestoreTarget,
 	resetSourceCommand,
 	restoreSourceCommand,
+	restoreTargets,
 	verifyManifest,
 } from "#/server/services/backup/archive.ts";
 import { rcloneFailure } from "#/server/services/backup/rclone.ts";
+import type { DatabaseStrategy } from "#/server/services/backup/strategy.ts";
 import {
 	errorColumns,
 	errorInfoOf,
@@ -201,11 +204,35 @@ export async function fetchArchive(
 	return { manifest, env };
 }
 
+/**
+ * What `restoreData` did, for a caller that checks it (a restore drill).
+ * Called inside the restore's critical step; throwing fails the restore.
+ */
+export interface RestoreReport {
+	/** Volumes and app paths are restored; nothing has started yet. */
+	dataRestored?(input: {
+		executor: Executor;
+		targets: RestoreTarget[];
+		skipped: RestoreTarget[];
+	}): Promise<void>;
+	/** The dump is loaded; the database service runs. */
+	databaseLoaded?(input: {
+		executor: Executor;
+		strategy: DatabaseStrategy;
+		container: string;
+		/** Dump member path in the archive (`db/...`). */
+		dumpMember: string;
+		/** SQL errors besides the expected conflicts. */
+		sqlErrors: number;
+	}): Promise<void>;
+}
+
 /** beforeUp: replace data with the archive's (app stopped), load the DB. */
 export function restoreData(
 	session: RcloneSession,
 	fetched: Fetched,
 	ctx: JobContext,
+	report?: RestoreReport,
 ): BeforeUpHook {
 	const step: BeforeUpHook = async ({ executor, location, rendered, app }) => {
 		const config = getConfig();
@@ -256,38 +283,17 @@ export function restoreData(
 			]),
 			"COMPOSE_CREATE_FAILED",
 		);
-		const allowedPaths = new Set(plan.paths);
-		const targets: {
-			member: string;
-			target: string;
-			source: string;
-			volume: boolean;
-		}[] = [];
-		for (const member of fetched.manifest.members) {
-			if (member.kind === "path" && member.source) {
-				if (!allowedPaths.has(member.source)) {
-					ctx.event("restore.path_skipped", { path: member.source });
-					continue;
-				}
-				targets.push({
-					member: member.path,
-					target: `${location.appRoot}/${member.source}`,
-					source: member.source,
-					volume: false,
-				});
-			}
-			if (member.kind === "volume" && member.source) {
-				const name = volumeNames[member.source];
-				if (!name || !plan.volumes.includes(member.source)) {
-					ctx.event("restore.volume_skipped", { volume: member.source });
-					continue;
-				}
-				targets.push({
-					member: member.path,
-					target: name,
-					source: member.source,
-					volume: true,
-				});
+		const { targets, skipped } = restoreTargets(
+			fetched.manifest.members,
+			plan,
+			volumeNames,
+			location.appRoot,
+		);
+		for (const item of skipped) {
+			if (item.volume) {
+				ctx.event("restore.volume_skipped", { volume: item.source });
+			} else {
+				ctx.event("restore.path_skipped", { path: item.source });
 			}
 		}
 		const databaseService = backupDatabaseService(plan);
@@ -337,6 +343,8 @@ export function restoreData(
 							}),
 			);
 		}
+		// Before anything starts and writes to them (the database service).
+		await report?.dataRestored?.({ executor, targets, skipped });
 		if (restoringDatabase && databaseService && fetched.manifest.database) {
 			const strategy = databaseStrategyFor(app.templateId, manifest);
 			if (
@@ -419,6 +427,14 @@ export function restoreData(
 				await ctx.addWarnings?.(other.length);
 				ctx.event("restore.db_errors", { count: other.length });
 			}
+			// Loaded, before a restart or a plugin step changes anything.
+			await report?.databaseLoaded?.({
+				executor,
+				strategy,
+				container: containerName(app.folder, databaseService),
+				dumpMember: dump.path,
+				sqlErrors: other.length,
+			});
 			if (strategy.restartAfterRestore) {
 				await exec(
 					composeLifecycleCommand(location, [
@@ -555,7 +571,12 @@ export function archiveStateRevert(app: AppRow) {
 export async function deployArchive(
 	app: AppRow,
 	fetched: Fetched,
-	options: { clone: boolean; beforeUp: BeforeUpHook },
+	options: {
+		clone: boolean;
+		beforeUp: BeforeUpHook;
+		/** Load the data only, start no app service (restore drill). */
+		dataOnly?: boolean;
+	},
 	ctx: JobContext,
 ): Promise<JobOutcome> {
 	await applyArchiveState(app, fetched, {
@@ -568,6 +589,7 @@ export async function deployArchive(
 	const outcome = await runDeploy(app.id, mode, undefined, ctx, {
 		beforeUp: options.beforeUp,
 		nested: true,
+		...(options.dataOnly ? { dataOnly: true } : {}),
 	});
 	if (!outcome.success && outcome.untouched) {
 		await setStatus(app.id, archiveStateRevert(app));
