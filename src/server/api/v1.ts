@@ -38,6 +38,11 @@ import {
 import type { Actor } from "#/features/auth/access.ts";
 import { listBackups } from "#/features/backups/backups.server.ts";
 import { listDestinations } from "#/features/backups/destinations.server.ts";
+import {
+	getDrill,
+	listDrills,
+	startBackupDrill,
+} from "#/features/backups/drill.server.ts";
 import { startAppBackup } from "#/features/backups/jobs.server.ts";
 import {
 	createDatabase,
@@ -551,6 +556,47 @@ export const apiRoutes: ApiRoute[] = [
 			await getAppRow(actor, params.appId, "backup.view");
 			return listBackups(actor, { appId: params.appId });
 		},
+	}),
+	route({
+		id: "startBackupDrill",
+		method: "POST",
+		path: "/backups/{backupId}/drills",
+		permission: "backup.drill",
+		summary:
+			"Restore drill: restore the backup into a throwaway copy (database service only, app services never start), compare volumes, folders and table rows with the archive, then remove the copy. The app itself is not touched. Runs on the app's server unless `serverId` is given. Returns { drillId, deploymentId }; poll getBackupDrill or getJob",
+		params: z.object({ backupId: id }),
+		body: z.object({
+			serverId: id
+				.optional()
+				.describe("A ready server for the copy (default: the app's own)"),
+		}),
+		// Creates and removes only its own copy: the app and the backup stay.
+		mcp: { destructive: false },
+		handler: ({ actor, params, body }) =>
+			startBackupDrill(actor, {
+				backupId: params.backupId,
+				serverId: body.serverId,
+			}),
+	}),
+	route({
+		id: "listBackupDrills",
+		method: "GET",
+		path: "/apps/{appId}/drills",
+		permission: "backup.view",
+		summary:
+			"List the app's restore drills (newest first): status (running, passed, warning, failed, cancelled), backup, server and per-check results",
+		params: z.object({ appId: id }),
+		handler: ({ actor, params }) => listDrills(actor, { appId: params.appId }),
+	}),
+	route({
+		id: "getBackupDrill",
+		method: "GET",
+		path: "/drills/{drillId}",
+		permission: "backup.view",
+		summary:
+			"One restore drill with its checks: kind (archive, volume, path, database, table, cleanup), name, status (passed, warning, failed, skipped), expected and actual facts, coded reason",
+		params: z.object({ drillId: id }),
+		handler: ({ actor, params }) => getDrill(actor, params.drillId),
 	}),
 	route({
 		id: "listBackupDestinations",

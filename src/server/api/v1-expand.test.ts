@@ -464,11 +464,11 @@ beforeEach(() => {
 });
 
 describe("expanded REST & MCP registry (42 new routes)", () => {
-	it("registers 66 REST operations and 65 MCP tools with valid OpenAPI 3.1 schemas", () => {
+	it("registers 69 REST operations and 68 MCP tools with valid OpenAPI 3.1 schemas", () => {
 		expect(newRoutes).toHaveLength(42);
-		expect(apiRoutes).toHaveLength(66);
+		expect(apiRoutes).toHaveLength(69);
 		const tools = mcpTools();
-		expect(tools).toHaveLength(65);
+		expect(tools).toHaveLength(68);
 		const doc = openApiDocument("https://panel.example.com") as {
 			paths: Record<string, Record<string, Record<string, unknown>>>;
 		};
@@ -520,6 +520,36 @@ describe("expanded REST & MCP registry (42 new routes)", () => {
 		for (const perm of forbiddenPermissions) {
 			expect(operator).not.toContain(perm);
 		}
+	});
+
+	it("exposes restore drills: start (not destructive), list and get (read-only)", () => {
+		const routes = new Map(apiRoutes.map((route) => [route.id, route]));
+		expect(routes.get("startBackupDrill")).toMatchObject({
+			method: "POST",
+			path: "/backups/{backupId}/drills",
+			permission: "backup.drill",
+		});
+		expect(routes.get("listBackupDrills")).toMatchObject({
+			method: "GET",
+			path: "/apps/{appId}/drills",
+			permission: "backup.view",
+		});
+		expect(routes.get("getBackupDrill")).toMatchObject({
+			method: "GET",
+			path: "/drills/{drillId}",
+			permission: "backup.view",
+		});
+		const byName = new Map(mcpTools().map((tool) => [tool.name, tool]));
+		expect(byName.get("start_backup_drill")?.annotations).toMatchObject({
+			readOnlyHint: false,
+			destructiveHint: false,
+		});
+		expect(byName.get("list_backup_drills")?.annotations).toEqual({
+			readOnlyHint: true,
+		});
+		expect(byName.get("get_backup_drill")?.annotations).toEqual({
+			readOnlyHint: true,
+		});
 	});
 
 	it("marks read-only probes vs destructive writes accurately in MCP hints", () => {
@@ -954,7 +984,7 @@ describe("end-to-end MCP client workflow", () => {
 
 		const opClient = await mcpClient("nbk_operator");
 		const opTools = (await opClient.listTools()).tools;
-		expect(opTools).toHaveLength(65);
+		expect(opTools).toHaveLength(68);
 
 		const dbCreated = await opClient.callTool({
 			name: "create_database",
