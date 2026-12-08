@@ -4,10 +4,12 @@ import { STALE_MS } from "#/config/polling.ts";
 import {
 	getAppBackupSummaryFn,
 	getAppPolicyFn,
+	getDrillFn,
 	getPanelPolicyFn,
 	getSchedulerClockFn,
 	listBackupsFn,
 	listDestinationsFn,
+	listDrillsFn,
 } from "./backups.functions";
 
 export const destinationsQueryOptions = queryOptions({
@@ -48,6 +50,23 @@ export const appBackupSummaryQueryOptions = (appId: string) =>
 		queryKey: ["apps", appId, "backup-summary"],
 		queryFn: async () => await getAppBackupSummaryFn({ data: appId }),
 		staleTime: STALE_MS.short,
+	});
+
+export const drillsQueryOptions = (filters: {
+	appId?: string;
+	backupId?: string;
+}) =>
+	queryOptions({
+		queryKey: ["backup-drills", filters],
+		queryFn: async () => await listDrillsFn({ data: filters }),
+		staleTime: STALE_MS.live,
+	});
+
+export const drillQueryOptions = (id: string) =>
+	queryOptions({
+		queryKey: ["backup-drills", "one", id],
+		queryFn: async () => await getDrillFn({ data: id }),
+		staleTime: STALE_MS.live,
 	});
 
 export const schedulerClockQueryOptions = queryOptions({

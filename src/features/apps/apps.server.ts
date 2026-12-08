@@ -21,6 +21,7 @@ import {
 	type StoredAppInputs,
 } from "#/db/schema/apps.ts";
 import { deployments, servers } from "#/db/schema/server.ts";
+import { notDrillApp } from "#/features/apps/drill-filter.ts";
 import type { Actor } from "#/features/auth/access.ts";
 import { assertCanAccess } from "#/features/auth/access.ts";
 import {
@@ -133,7 +134,13 @@ export async function getAppRow(
 	appId: string,
 	permission: Permission = "app.view",
 ): Promise<AppRow> {
-	const [row] = await db.select().from(apps).where(eq(apps.id, appId)).limit(1);
+	const [row] = await db
+		.select()
+		.from(apps)
+		// A restore drill's copy is not an app anyone acts on: only its own
+		// drill job reads it (by id, without this gate).
+		.where(and(eq(apps.id, appId), notDrillApp()))
+		.limit(1);
 	if (row?.templateId === DATABASE_TEMPLATE_ID) {
 		// A database: app permissions stand for database ones, for this
 		// check and for the request's gate (an `app.deploy` token must not
@@ -405,7 +412,7 @@ export async function listApps(actor: Actor): Promise<AppDTO[]> {
 	return db
 		.select(appColumns)
 		.from(apps)
-		.where(eq(apps.teamId, actor.teamId))
+		.where(and(eq(apps.teamId, actor.teamId), notDrillApp()))
 		.orderBy(desc(apps.createdAt));
 }
 
@@ -635,6 +642,11 @@ export async function createAppRecord(
 		 * refuse is refused here, leaving no failed app behind.
 		 */
 		dryRender?: boolean;
+		/**
+		 * A restore drill's throwaway copy: marked in the same insert, so it
+		 * is never visible as a regular app, not even for a moment.
+		 */
+		drillId?: string;
 	} = {},
 ): Promise<AppRow> {
 	const [server] = await db
@@ -784,6 +796,7 @@ export async function createAppRecord(
 					customSpecEncrypted: input.custom
 						? encryptCustomSpec(input.custom)
 						: null,
+					drillId: extra.drillId ?? null,
 				})
 				.returning();
 			if (domainRows.length) await tx.insert(domains).values(domainRows);

@@ -11,7 +11,12 @@ import {
 	uniqueIndex,
 	uuid,
 } from "drizzle-orm/pg-core";
-import { BACKUP_KINDS, BACKUP_STATUSES } from "#/config/enums.ts";
+import type { DrillCheck } from "#/config/backup-drill.ts";
+import {
+	BACKUP_DRILL_STATUSES,
+	BACKUP_KINDS,
+	BACKUP_STATUSES,
+} from "#/config/enums.ts";
 import type { CodedParams } from "#/libs/coded.ts";
 import { apps } from "./apps";
 import { servers } from "./server";
@@ -90,6 +95,13 @@ export const backupPolicies = pgTable(
 		includeManual: boolean("include_manual").default(false).notNull(),
 		enabled: boolean("enabled").default(true).notNull(),
 		lastRunAt: timestamp("last_run_at"),
+		/** Restore drill schedule of the newest backup (null: no drills). */
+		drillCron: text("drill_cron"),
+		/** Server drills restore on (null: the app's own server). */
+		drillServerId: uuid("drill_server_id").references(() => servers.id, {
+			onDelete: "set null",
+		}),
+		drillLastRunAt: timestamp("drill_last_run_at"),
 		createdAt: timestamp("created_at").defaultNow().notNull(),
 		updatedAt: timestamp("updated_at").defaultNow().notNull(),
 	},
@@ -166,5 +178,61 @@ export const backups = pgTable(
 		index("backups_team_id_idx").on(table.teamId),
 		index("backups_app_id_idx").on(table.appId),
 		index("backups_destination_id_idx").on(table.destinationId),
+	],
+);
+
+export const backupDrillStatusEnum = pgEnum(
+	"backup_drill_status",
+	BACKUP_DRILL_STATUSES,
+);
+
+// Restore drills: a backup restored into a throwaway copy, compared, removed.
+// Backup and app identity are kept so the history outlives retention.
+export const backupDrills = pgTable(
+	"backup_drills",
+	{
+		id: uuid("id").defaultRandom().primaryKey(),
+		/** Owning team (access is checked against the caller's team). */
+		teamId: uuid("team_id")
+			.notNull()
+			.references(() => teams.id, { onDelete: "cascade" }),
+		/** Who started it (scheduled: the policy's author). */
+		userId: uuid("user_id").references(() => users.id, {
+			onDelete: "set null",
+		}),
+		/** The backed-up app (never the throwaway copy). */
+		appId: uuid("app_id").references(() => apps.id, { onDelete: "set null" }),
+		backupId: uuid("backup_id").references(() => backups.id, {
+			onDelete: "set null",
+		}),
+		policyId: uuid("policy_id").references(() => backupPolicies.id, {
+			onDelete: "set null",
+		}),
+		/** Server the copy was restored on. */
+		serverId: uuid("server_id").references(() => servers.id, {
+			onDelete: "set null",
+		}),
+		deploymentId: uuid("deployment_id"),
+		trigger: backupTriggerEnum("trigger").default("manual").notNull(),
+		status: backupDrillStatusEnum("status").default("running").notNull(),
+		appName: text("app_name"),
+		backupCreatedAt: timestamp("backup_created_at"),
+		backupPath: text("backup_path"),
+		checks: jsonb("checks").$type<DrillCheck[]>().default([]).notNull(),
+		error: text("error"),
+		/** Coded form of the error (see `ErrorInfo` in #/libs/coded.ts). */
+		errorCode: text("error_code"),
+		errorParams: jsonb("error_params").$type<CodedParams>(),
+		startedAt: timestamp("started_at").defaultNow().notNull(),
+		finishedAt: timestamp("finished_at"),
+		durationMs: integer("duration_ms"),
+	},
+	(table) => [
+		index("backup_drills_team_id_idx").on(table.teamId),
+		index("backup_drills_app_started_idx").on(
+			table.appId,
+			table.startedAt.desc(),
+		),
+		index("backup_drills_backup_id_idx").on(table.backupId),
 	],
 );

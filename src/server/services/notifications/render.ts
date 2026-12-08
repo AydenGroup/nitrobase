@@ -5,7 +5,11 @@ import { type JobTitleSource, titleFor } from "#/config/job-titles.ts";
 import { alertRuleMeta } from "#/config/metrics.ts";
 import type { EventDefinition } from "#/config/notification-events.ts";
 import { APP_NAME } from "#/config/shared.ts";
-import { jobTypes, taskRunStatuses } from "#/config/status.ts";
+import {
+	backupDrillStatuses,
+	jobTypes,
+	taskRunStatuses,
+} from "#/config/status.ts";
 import { formatCodedValue } from "#/libs/coded.ts";
 import { EMPTY_VALUE } from "#/libs/intl.ts";
 import type { PlatformEvent } from "#/server/services/events/bus.ts";
@@ -24,6 +28,9 @@ const labelledParams: Record<string, Record<string, MessageDescriptor>> = {
 		Object.entries(taskRunStatuses).map(([id, meta]) => [id, meta.label]),
 	),
 	reason: deliveryReasonLabels,
+	result: Object.fromEntries(
+		Object.entries(backupDrillStatuses).map(([id, meta]) => [id, meta.label]),
+	),
 };
 
 /**

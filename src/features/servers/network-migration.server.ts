@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { jobTitle } from "#/config/job-titles.ts";
 import { getConfig } from "#/config/server.ts";
 import { db } from "#/db/index.ts";
@@ -6,6 +6,7 @@ import { apps } from "#/db/schema/apps.ts";
 import { servers } from "#/db/schema/server.ts";
 import { settings } from "#/db/schema/settings.ts";
 import { refreshAppFiles } from "#/features/apps/app-jobs.server.ts";
+import { notDrillApp } from "#/features/apps/drill-filter.ts";
 import { systemActor } from "#/features/auth/access.ts";
 import {
 	type JobContext,
@@ -93,7 +94,10 @@ async function refreshFilesOf(
 	serverId: string,
 	ctx: JobContext,
 ): Promise<void> {
-	const rows = await db.select().from(apps).where(eq(apps.serverId, serverId));
+	const rows = await db
+		.select()
+		.from(apps)
+		.where(and(eq(apps.serverId, serverId), notDrillApp()));
 	for (const app of rows) {
 		const action = networkFileAction(app);
 		if (action === "none") continue;

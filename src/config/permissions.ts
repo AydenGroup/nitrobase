@@ -169,6 +169,17 @@ export const permissions = {
 		"backup.view",
 		"app.view",
 	]),
+	// Its own permission (not backup.restore): a drill restores into a
+	// throwaway copy it removes again, the app and its data stay as they are.
+	// The copy is an app deployed on a server (and its job is cancelled
+	// like a deploy): usable only with app.deploy.
+	"backup.drill": needs(
+		"backups",
+		msg({
+			id: "Run restore drills (restore into a throwaway copy, compare, remove it)",
+		}),
+		["backup.view", "app.view", "app.deploy"],
+	),
 	"backup.delete": needs("backups", msg({ id: "Delete backups" }), [
 		"backup.view",
 	]),
@@ -290,6 +301,8 @@ function databaseRowPermission(permission: Permission): Permission {
  */
 export const databaseRowExtraPermissions = {
 	"backup.restore": ["database.write"],
+	// The copy is a new database app (created with database permissions).
+	"backup.drill": ["database.manage"],
 	"backup.download": ["database.credentials.reveal"],
 } as const satisfies Partial<Record<Permission, readonly Permission[]>>;
 
@@ -352,6 +365,7 @@ const developerPermissions = [
 	"domain.manage",
 	"backup.create",
 	"backup.restore",
+	"backup.drill",
 	"backup.download",
 	"audit.view",
 ] as const satisfies readonly Permission[];
@@ -473,7 +487,7 @@ export const tokenPresets: TokenPreset[] = [
 		id: "agent-operator",
 		label: msg({ id: "AI agent (operator)" }),
 		description: msg({
-			id: "For an MCP client: reads everything, deploys and configures apps, git sources, domains and databases, and runs backups.",
+			id: "For an MCP client: reads everything, deploys and configures apps, git sources, domains and databases, and runs backups and restore drills.",
 		}),
 		permissions: [
 			...agentReadPermissions,
@@ -484,6 +498,7 @@ export const tokenPresets: TokenPreset[] = [
 			"database.manage",
 			"database.write",
 			"backup.create",
+			"backup.drill",
 		],
 	},
 ];

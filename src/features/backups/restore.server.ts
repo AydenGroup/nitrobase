@@ -1,4 +1,5 @@
 import { eq } from "drizzle-orm";
+import { parse as parseYaml } from "yaml";
 import { appSourceKindOf } from "#/config/app-sources.ts";
 import { destinationCapabilities } from "#/config/backup-drivers.ts";
 import { jobTitle } from "#/config/job-titles.ts";
@@ -40,7 +41,10 @@ import {
 } from "#/features/deployments/deployments.server.ts";
 import { getExecutor } from "#/features/servers/servers.server.ts";
 import { requireInstanceId } from "#/features/settings/instance-identity.server.ts";
-import { backupDatabaseService } from "#/features/templates/schema.ts";
+import {
+	backupDatabaseService,
+	type CustomComposeSpec,
+} from "#/features/templates/schema.ts";
 import { getTemplateManifest } from "#/features/templates/templates.server.ts";
 import type { ErrorInfo } from "#/libs/coded.ts";
 import { clip } from "#/libs/format.ts";
@@ -65,16 +69,20 @@ import {
 	ensureToolsImageCommand,
 	extractArchiveCommand,
 	fileDigestCommand,
+	foreignVolumes,
 	listArchiveCommand,
 	MANIFEST_FILE,
 	parseChecksums,
 	parseFileDigest,
 	parseTarListing,
+	type RestoreTarget,
 	resetSourceCommand,
 	restoreSourceCommand,
+	restoreTargets,
 	verifyManifest,
 } from "#/server/services/backup/archive.ts";
 import { rcloneFailure } from "#/server/services/backup/rclone.ts";
+import type { DatabaseStrategy } from "#/server/services/backup/strategy.ts";
 import {
 	errorColumns,
 	errorInfoOf,
@@ -114,14 +122,17 @@ import type {
  */
 
 /** The archive itself is bad (checksum, listing, manifest): mark it corrupt. */
-class ArchiveIntegrityError extends AppError<"ARCHIVE_CORRUPT"> {
+export class ArchiveIntegrityError extends AppError<"ARCHIVE_CORRUPT"> {
 	constructor(reason: ErrorInfo) {
 		super("ARCHIVE_CORRUPT", { reason: { $error: reason } });
 		this.name = "ArchiveIntegrityError";
 	}
 }
 
-async function markCorrupt(backup: BackupRow, error: unknown): Promise<void> {
+export async function markCorrupt(
+	backup: BackupRow,
+	error: unknown,
+): Promise<void> {
 	await db
 		.update(backups)
 		.set({ status: "corrupt", ...errorColumns(error), verifiedAt: null })
@@ -201,12 +212,45 @@ export async function fetchArchive(
 	return { manifest, env };
 }
 
+/**
+ * What `restoreData` did, for a caller that checks it (a restore drill).
+ * Called inside the restore's critical step; throwing fails the restore.
+ */
+export interface RestoreReport {
+	/** Volumes and app paths are restored; nothing has started yet. */
+	dataRestored?(input: {
+		executor: Executor;
+		targets: RestoreTarget[];
+		skipped: RestoreTarget[];
+	}): Promise<void>;
+	/** The dump is loaded; the database service runs. */
+	databaseLoaded?(input: {
+		executor: Executor;
+		strategy: DatabaseStrategy;
+		container: string;
+		/** Dump member path in the archive (`db/...`). */
+		dumpMember: string;
+		/** SQL errors besides the expected conflicts. */
+		sqlErrors: number;
+	}): Promise<void>;
+}
+
 /** beforeUp: replace data with the archive's (app stopped), load the DB. */
 export function restoreData(
 	session: RcloneSession,
 	fetched: Fetched,
 	ctx: JobContext,
+	options: {
+		report?: RestoreReport;
+		/**
+		 * Restoring into a new app (clone, drill): every volume it wipes
+		 * must be its own (see `foreignVolumes`). Overwriting the app
+		 * itself restores into its volumes, whatever they are.
+		 */
+		newApp?: boolean;
+	} = {},
 ): BeforeUpHook {
+	const { report } = options;
 	const step: BeforeUpHook = async ({ executor, location, rendered, app }) => {
 		const config = getConfig();
 		const tools = toolsImage();
@@ -226,9 +270,22 @@ export function restoreData(
 
 		// Volume keys → Docker names from the resolved model (compose applies
 		// the project prefix; the rendered model has no names).
-		const volumeNames = composeVolumeNames(
-			await resolvedComposeModel(executor, app, ctx),
-		);
+		const model = await resolvedComposeModel(executor, app, ctx);
+		const volumeNames = composeVolumeNames(model);
+		if (options.newApp) {
+			// Before anything is stopped or wiped: an external (allowlisted)
+			// volume resolves to the original app's data.
+			const foreign = foreignVolumes(
+				model,
+				[...plan.volumes, ...plan.reset_volumes],
+				location.folder,
+			);
+			if (foreign.length) {
+				throw new TemplateError("RESTORE_VOLUME_NOT_OWNED", {
+					volumes: { $list: foreign },
+				});
+			}
+		}
 		const missing = fetched.manifest.members.filter(
 			(member) =>
 				member.kind === "volume" &&
@@ -256,38 +313,17 @@ export function restoreData(
 			]),
 			"COMPOSE_CREATE_FAILED",
 		);
-		const allowedPaths = new Set(plan.paths);
-		const targets: {
-			member: string;
-			target: string;
-			source: string;
-			volume: boolean;
-		}[] = [];
-		for (const member of fetched.manifest.members) {
-			if (member.kind === "path" && member.source) {
-				if (!allowedPaths.has(member.source)) {
-					ctx.event("restore.path_skipped", { path: member.source });
-					continue;
-				}
-				targets.push({
-					member: member.path,
-					target: `${location.appRoot}/${member.source}`,
-					source: member.source,
-					volume: false,
-				});
-			}
-			if (member.kind === "volume" && member.source) {
-				const name = volumeNames[member.source];
-				if (!name || !plan.volumes.includes(member.source)) {
-					ctx.event("restore.volume_skipped", { volume: member.source });
-					continue;
-				}
-				targets.push({
-					member: member.path,
-					target: name,
-					source: member.source,
-					volume: true,
-				});
+		const { targets, skipped } = restoreTargets(
+			fetched.manifest.members,
+			plan,
+			volumeNames,
+			location.appRoot,
+		);
+		for (const item of skipped) {
+			if (item.volume) {
+				ctx.event("restore.volume_skipped", { volume: item.source });
+			} else {
+				ctx.event("restore.path_skipped", { path: item.source });
 			}
 		}
 		const databaseService = backupDatabaseService(plan);
@@ -337,6 +373,8 @@ export function restoreData(
 							}),
 			);
 		}
+		// Before anything starts and writes to them (the database service).
+		await report?.dataRestored?.({ executor, targets, skipped });
 		if (restoringDatabase && databaseService && fetched.manifest.database) {
 			const strategy = databaseStrategyFor(app.templateId, manifest);
 			if (
@@ -419,6 +457,14 @@ export function restoreData(
 				await ctx.addWarnings?.(other.length);
 				ctx.event("restore.db_errors", { count: other.length });
 			}
+			// Loaded, before a restart or a plugin step changes anything.
+			await report?.databaseLoaded?.({
+				executor,
+				strategy,
+				container: containerName(app.folder, databaseService),
+				dumpMember: dump.path,
+				sqlErrors: other.length,
+			});
 			if (strategy.restartAfterRestore) {
 				await exec(
 					composeLifecycleCommand(location, [
@@ -555,7 +601,12 @@ export function archiveStateRevert(app: AppRow) {
 export async function deployArchive(
 	app: AppRow,
 	fetched: Fetched,
-	options: { clone: boolean; beforeUp: BeforeUpHook },
+	options: {
+		clone: boolean;
+		beforeUp: BeforeUpHook;
+		/** Load the data only, start no app service (restore drill). */
+		dataOnly?: boolean;
+	},
 	ctx: JobContext,
 ): Promise<JobOutcome> {
 	await applyArchiveState(app, fetched, {
@@ -568,6 +619,7 @@ export async function deployArchive(
 	const outcome = await runDeploy(app.id, mode, undefined, ctx, {
 		beforeUp: options.beforeUp,
 		nested: true,
+		...(options.dataOnly ? { dataOnly: true } : {}),
 	});
 	if (!outcome.success && outcome.untouched) {
 		await setStatus(app.id, archiveStateRevert(app));
@@ -617,7 +669,9 @@ export async function runRestore(
 			fetched,
 			{
 				clone: input.clone,
-				beforeUp: restoreData(session, fetched, redacting),
+				beforeUp: restoreData(session, fetched, redacting, {
+					newApp: input.clone,
+				}),
 			},
 			redacting,
 		);
@@ -728,7 +782,7 @@ export async function restoreClonePreview(
  * policy refuses): refused before any job, with a way forward. Restoring
  * over the existing app redeploys its pinned commit and stays possible.
  */
-async function cloneVersionRefusal(
+export async function cloneVersionRefusal(
 	backup: Pick<BackupRow, "templateId" | "version">,
 ): Promise<ErrorInfo | null> {
 	if (!backup.templateId) return null;
@@ -746,6 +800,74 @@ async function cloneVersionRefusal(
 				minVersion,
 			})
 		: null;
+}
+
+/**
+ * What a new app made from `backup` is built from (restore as a new app,
+ * restore drill), or the coded refusal: unknown template, a version below
+ * the template's minimum, a git app, a custom compose without its spec.
+ */
+export async function cloneSource(
+	actor: Actor,
+	backup: Pick<
+		BackupRow,
+		"templateId" | "version" | "customSpecEncrypted" | "appId"
+	>,
+): Promise<{ templateId: string; custom: CustomComposeSpec | null }> {
+	if (!backup.templateId) {
+		throw new AppError("BACKUP_RESTORE_TEMPLATE_UNKNOWN");
+	}
+	const refused = await cloneVersionRefusal(backup);
+	if (refused) throw templateError(refused);
+	// A custom-compose app's routes come from its compose spec: the one
+	// stored with the backup (works after the app is deleted), else the
+	// source app's for backups made before that column existed. The
+	// archive's own spec is applied later either way.
+	const source = backup.appId
+		? await getAppRow(actor, backup.appId).catch(() => null)
+		: null;
+	const custom =
+		readCustomSpec(backup) ??
+		(source && !backup.customSpecEncrypted ? readCustomSpec(source) : null) ??
+		null;
+	const kind = appSourceKindOf(
+		(await getTemplateManifest(backup.templateId)).source.type,
+	);
+	if (kind === "git") {
+		throw new AppError("BACKUP_RESTORE_GIT_CLONE");
+	}
+	if (!custom && kind === "custom-compose") {
+		throw new AppError("BACKUP_RESTORE_NO_SPEC");
+	}
+	if (source) await assertNoExternalVolumes(source);
+	return { templateId: backup.templateId, custom };
+}
+
+/**
+ * A new app made from this app would restore into its `external` backup
+ * volumes, which are the original's: refused before anything is created.
+ * Read from the original's deployed compose; the restore checks the new
+ * app's resolved compose again before it wipes anything.
+ */
+async function assertNoExternalVolumes(source: AppRow): Promise<void> {
+	if (!source.composeDeployed) return;
+	const manifest = await getAppManifest(source).catch(() => null);
+	if (!manifest) return;
+	let model: unknown = null;
+	try {
+		model = parseYaml(source.composeDeployed);
+	} catch {
+		return;
+	}
+	const foreign = foreignVolumes(model, [
+		...manifest.backup.volumes,
+		...manifest.backup.reset_volumes,
+	]);
+	if (foreign.length) {
+		throw new TemplateError("RESTORE_VOLUME_NOT_OWNED", {
+			volumes: { $list: foreign },
+		});
+	}
 }
 
 /** Start a restore job: overwrite the backup's app, or clone into a new app. */
@@ -766,31 +888,9 @@ export async function startRestore(
 		app = await getAppRow(actor, backup.appId);
 		assertDeleteConfirmation(app, input.confirmName);
 	} else {
-		if (!backup.templateId) {
-			throw new AppError("BACKUP_RESTORE_TEMPLATE_UNKNOWN");
-		}
-		const refused = await cloneVersionRefusal(backup);
-		if (refused) throw templateError(refused);
-		// A custom-compose app's routes come from its compose spec: the one
-		// stored with the backup (works after the app is deleted), else the
-		// source app's for backups made before that column existed. The
-		// archive's own spec is applied later either way.
-		const source =
-			backup.customSpecEncrypted || !backup.appId
-				? null
-				: await getAppRow(actor, backup.appId).catch(() => null);
-		const custom = readCustomSpec(backup) ?? (source && readCustomSpec(source));
-		const kind = appSourceKindOf(
-			(await getTemplateManifest(backup.templateId)).source.type,
-		);
-		if (kind === "git") {
-			throw new AppError("BACKUP_RESTORE_GIT_CLONE");
-		}
-		if (!custom && kind === "custom-compose") {
-			throw new AppError("BACKUP_RESTORE_NO_SPEC");
-		}
+		const { templateId, custom } = await cloneSource(actor, backup);
 		app = await createAppRecord(actor, {
-			templateId: backup.templateId,
+			templateId,
 			serverId: input.serverId,
 			name: input.name,
 			version: backup.version ?? undefined,

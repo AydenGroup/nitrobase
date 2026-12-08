@@ -405,7 +405,9 @@ describe("bind source check", () => {
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}
-	});
+		// Real `sh` runs, each `realpath` a Node process: alone it takes about
+		// a second, but under the full parallel suite it passed 5 s now and then.
+	}, 30_000);
 
 	it("extracts bind sources from resolved compose", () => {
 		expect(

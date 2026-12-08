@@ -36,6 +36,7 @@ export type AppDTO = Omit<
 	| "customSpecEncrypted"
 	| "composeDeployed"
 	| "inputs"
+	| "drillId"
 >;
 type DomainDTO = DomainRow;
 

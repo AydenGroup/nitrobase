@@ -11,6 +11,7 @@ import {
 	testDestination,
 	updateDestination,
 } from "./destinations.server";
+import { getDrill, listDrills, startBackupDrill } from "./drill.server";
 import { getAppBackupSummary, startAppBackup } from "./jobs.server";
 import {
 	getAppPolicy,
@@ -30,11 +31,13 @@ import {
 	BackupListSchema,
 	DestinationIdSchema,
 	DestinationInputSchema,
+	DrillListSchema,
 	PanelPolicyInputSchema,
 	PolicyInputSchema,
 	RestoreSchema,
 	RunBackupSchema,
 	RunPanelBackupSchema,
+	StartDrillSchema,
 	SweepWorkDirsSchema,
 	TestDestinationSchema,
 	UpdateDestinationSchema,
@@ -124,6 +127,32 @@ export const verifyBackupFn = createServerFn({ method: "POST" })
 	.handler(async ({ context, data }) =>
 		startVerifyBackup(context.actor, data.id),
 	);
+
+// Restore drills
+
+/**
+ * Restore a backup into a throwaway copy (data only), compare it with the
+ * archive, remove the copy. Creates and removes resources on a server.
+ */
+export const startDrillFn = createServerFn({ method: "POST" })
+	.validator((data: unknown) => StartDrillSchema.parse(data))
+	.middleware([requirePermission("backup.drill")])
+	.handler(async ({ context, data }) =>
+		startBackupDrill(context.actor, {
+			backupId: data.id,
+			serverId: data.serverId,
+		}),
+	);
+
+export const listDrillsFn = createServerFn({ method: "GET" })
+	.validator((data: unknown) => DrillListSchema.parse(data ?? {}))
+	.middleware([requirePermission("backup.view")])
+	.handler(async ({ context, data }) => listDrills(context.actor, data));
+
+export const getDrillFn = createServerFn({ method: "GET" })
+	.validator((id: string) => z.guid().parse(id))
+	.middleware([requirePermission("backup.view")])
+	.handler(async ({ context, data }) => getDrill(context.actor, data));
 
 // Policies
 

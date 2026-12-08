@@ -4,6 +4,7 @@ import { BACKUP_KINDS, BACKUP_STATUSES } from "#/config/enums.ts";
 import { BACKUP_POLICY, MAX_DAYS, NAME_MAX_LENGTH } from "#/config/shared.ts";
 import type {
 	backupDestinations,
+	backupDrills,
 	backupPolicies,
 	backups,
 	DestinationTestRecord,
@@ -11,6 +12,10 @@ import type {
 import type { ErrorInfo } from "#/libs/coded.ts";
 
 export type DestinationRow = typeof backupDestinations.$inferSelect;
+export type BackupDrillRow = typeof backupDrills.$inferSelect;
+
+/** A restore drill as the UI and the API see it. */
+export type BackupDrillDTO = Omit<BackupDrillRow, "teamId" | "userId">;
 export type PolicyRow = typeof backupPolicies.$inferSelect;
 export type BackupRow = typeof backups.$inferSelect;
 
@@ -46,11 +51,29 @@ export const PolicyInputSchema = z.object({
 	/** Retention also prunes manual backups (same app and destination). */
 	includeManual: z.boolean().default(false),
 	enabled: z.boolean(),
+	/** Restore drill schedule; null turns drills off, omitted keeps it. */
+	drillCron: z.string().trim().min(9).max(100).nullable().optional(),
+	/** Server for drills; null: the app's own; omitted keeps it. */
+	drillServerId: z.guid().nullable().optional(),
 });
 
 export const PanelPolicyInputSchema = PolicyInputSchema.omit({
 	appId: true,
+	drillCron: true,
+	drillServerId: true,
 }).extend({ serverId: z.guid() });
+
+export const StartDrillSchema = z.object({
+	/** The backup to restore into a throwaway copy. */
+	id: z.guid(),
+	/** Server the copy runs on (default: the app's own). */
+	serverId: z.guid().optional(),
+});
+
+export const DrillListSchema = z.object({
+	appId: z.guid().optional(),
+	backupId: z.guid().optional(),
+});
 
 export const RunBackupSchema = z.object({
 	appId: z.guid(),
@@ -144,6 +167,12 @@ export interface PolicyDTO {
 	enabled: boolean;
 	lastRunAt: Date | null;
 	nextRunAt: Date | null;
+	/** Restore drill schedule (null: no drills). */
+	drillCron: string | null;
+	/** Server drills run on (null: the app's own). */
+	drillServerId: string | null;
+	drillLastRunAt: Date | null;
+	drillNextRunAt: Date | null;
 }
 
 export type BackupDTO = Omit<
@@ -151,6 +180,11 @@ export type BackupDTO = Omit<
 	"userId" | "teamId" | "customSpecEncrypted"
 > & {
 	destinationName: string | null;
+	/** Newest restore drill of this backup (none: never drilled). */
+	lastDrill: Pick<
+		BackupDrillDTO,
+		"id" | "status" | "startedAt" | "finishedAt"
+	> | null;
 };
 
 export type DestinationTestResult = DestinationTestRecord;

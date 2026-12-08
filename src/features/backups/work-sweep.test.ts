@@ -32,6 +32,7 @@ vi.mock("#/server/services/audit.ts", () => ({}));
 vi.mock("./destinations.server", () => ({}));
 vi.mock("./jobs.server", () => ({}));
 vi.mock("./self-backup.server", () => ({}));
+vi.mock("./drill.server", () => ({}));
 
 describe("registerBackupWorkSweep", () => {
 	it("schedules the sweep on the config cron and sweeps every Ready server", async () => {

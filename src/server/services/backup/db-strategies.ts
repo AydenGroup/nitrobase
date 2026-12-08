@@ -3,9 +3,17 @@ import { hiddenFileName, resourceName } from "#/config/identifiers.ts";
 import { shellQuote as q } from "#/server/services/executor.ts";
 import { TemplateError } from "#/server/services/templates/naming.ts";
 import {
+	compareTables,
+	MYSQL_COUNTS_SQL,
+	MYSQL_EXPECTED_SCRIPT,
+	parseMysqlActual,
+	parseMysqlExpected,
+} from "./inspect";
+import {
 	assertContainer,
 	assertRole,
 	type DatabaseStrategy,
+	postgresInspect,
 	postgresStrategy,
 } from "./strategy";
 
@@ -87,6 +95,11 @@ exec psql -X -q -U "$1" -d "$2" ${params.strict ? "-v ON_ERROR_STOP=1 --single-t
 				`docker exec ${q(assertContainer(container))} pg_dump -U ${q(user)} -d ${q(params.database)} --clean --if-exists --quote-all-identifiers`,
 			restoreCommand: (container) =>
 				`docker exec -i ${q(assertContainer(container))} sh -c ${q(restore)} sh ${q(user)} ${q(params.database)} ${q(params.maintenance_database)}`,
+			inspect: postgresInspect({
+				mode: "database",
+				user,
+				database: params.database,
+			}),
 		};
 	},
 });
@@ -135,6 +148,20 @@ function mysqlFamily(kind: "mysql" | "mariadb") {
 							`${client} -u ${q(params.user)}${params.strict ? "" : " --force"}`,
 						),
 					)}`,
+				// Tables created and filled by the dump vs the restored catalog.
+				inspect: {
+					expectedScript: MYSQL_EXPECTED_SCRIPT,
+					actualCommand: (container) =>
+						`docker exec ${q(assertContainer(container))} sh -c ${q(
+							`${run(`${client} -u ${q(params.user)} -N -B`)} <<'SQL'\n${MYSQL_COUNTS_SQL}\nSQL`,
+						)}`,
+					compare: (expected, actual) =>
+						compareTables(
+							parseMysqlExpected(expected),
+							parseMysqlActual(actual),
+							{ scoped: false },
+						),
+				},
 			};
 		},
 	});

@@ -11,6 +11,7 @@ import {
 	runDomainChecks,
 	tunnelCheckInput,
 } from "#/features/apps/domains.server.ts";
+import { notDrillApp } from "#/features/apps/drill-filter.ts";
 import { pruneRateLimits } from "#/features/auth/rate-limits.server.ts";
 import { pruneSessions } from "#/features/auth/sessions.server.ts";
 import { pruneOldJobs } from "#/features/deployments/deployments.server.ts";
@@ -34,7 +35,7 @@ async function runCertScan(): Promise<void> {
 		.from(domains)
 		.innerJoin(apps, eq(apps.id, domains.appId))
 		.innerJoin(servers, eq(servers.id, apps.serverId))
-		.where(eq(servers.status, "ready"));
+		.where(and(eq(servers.status, "ready"), notDrillApp()));
 	const ipsByServer = new Map<string, string[]>();
 	const tunnelByServer = new Map<
 		string,
@@ -103,6 +104,7 @@ async function runBackupStaleCheck(now = new Date()): Promise<void> {
 			and(
 				eq(backupPolicies.enabled, true),
 				isNotNull(backupPolicies.appId),
+				notDrillApp(),
 				// A schedule younger than the window can't be late yet.
 				lt(backupPolicies.createdAt, cutoff),
 			),

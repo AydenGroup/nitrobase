@@ -82,6 +82,9 @@ export const cancelStates = {
 	restore_nothing_changed: msg({
 		id: "nothing was changed: the app runs as before.",
 	}),
+	drill_copy_removed: msg({
+		id: "the drill's throwaway copy is removed; the app and its backup were not touched.",
+	}),
 	cloud_import_partial: msg({
 		id: "the new app exists but may be partly imported: delete it, then import again.",
 	}),
@@ -342,6 +345,56 @@ export const jobLogEvents = {
 		msg({ id: "SUCCESS: restored {app} from {date}" }),
 	),
 	"restore.verified": success(msg({ id: "SUCCESS: the archive is intact" })),
+	"drill.starting": info<{ app: string; date: CodedValue; copy: string }>(
+		msg({
+			id: "Restore drill of {app} (backup of {date}) into the throwaway copy {copy}: data only, app services are not started",
+		}),
+	),
+	"drill.disk_space": info<{ free: CodedValue; needed: CodedValue }>(
+		msg({ id: "Free disk space: {free} (about {needed} needed)" }),
+	),
+	"drill.files_compared": info<{ count: number; failed: number }>(
+		msg({
+			id: "Compared {count, plural, one {# volume or folder} other {# volumes and folders}} with the archive ({failed} different)",
+		}),
+	),
+	"drill.tables_compared": info<{ count: number; failed: number }>(
+		msg({
+			id: "Compared {count, plural, one {# table} other {# tables}} with the dump ({failed} different)",
+		}),
+	),
+	"drill.not_compared": warning<{ strategy: string }>(
+		msg({
+			id: "Warning: {strategy} databases are loaded but their contents are not compared",
+		}),
+	),
+	"drill.teardown": info(msg({ id: "Removing the throwaway copy..." })),
+	"drill.teardown_failed": warning<{ error: CodedValue }>(
+		msg({
+			id: "Warning: the throwaway copy could not be removed completely, the cleanup retries it: {error}",
+		}),
+	),
+	"drill.passed": success<{ count: number }>(
+		msg({
+			id: "SUCCESS: the backup restored and matched the archive ({count, plural, one {# check} other {# checks}})",
+		}),
+	),
+	"drill.passed_warnings": warning<{ count: number }>(
+		msg({
+			id: "The backup restored with warnings ({count, plural, one {# check} other {# checks}} with a warning)",
+		}),
+	),
+	"drill.failed": failure<{ count: number }>(
+		msg({
+			id: "FAILED: {count, plural, one {# check} other {# checks}} did not match the archive",
+		}),
+	),
+	"drill.cleanup_starting": info<{ copy: string }>(
+		msg({ id: "Removing the leftover restore drill copy {copy}..." }),
+	),
+	"drill.cleanup_done": success(
+		msg({ id: "SUCCESS: the restore drill copy is removed" }),
+	),
 
 	// Supabase Storage file metadata (restore check, on-demand repair)
 	"supabase.storage_not_file_backend": info<{ backend: string }>(

@@ -220,6 +220,7 @@ export const auditActions = {
 	"backup.delete": a("backups", msg({ id: "Backup deleted" })),
 	"backup.download": a("backups", msg({ id: "Backup downloaded" })),
 	"backup.verify": a("backups", msg({ id: "Backup verified" })),
+	"backup.drill": a("backups", msg({ id: "Restore drill started" })),
 	"backup.panel": a(
 		"backups",
 		branded(msg({ id: "{appName} backup started" })),

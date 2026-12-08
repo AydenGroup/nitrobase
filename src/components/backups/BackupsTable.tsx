@@ -7,9 +7,10 @@ import {
 	Menu,
 	Text,
 	Tooltip,
+	UnstyledButton,
 } from "@mantine/core";
 import { modals } from "@mantine/modals";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, MoreHorizontal } from "lucide-react";
 import { useState } from "react";
 import { AppJobDrawer } from "#/components/apps/AppJobDrawer";
@@ -18,21 +19,26 @@ import { type DataColumn, DataTable } from "#/components/ui/DataTable";
 import { ErrorText } from "#/components/ui/ErrorText.tsx";
 import { StatusBadge } from "#/components/ui/StatusBadge";
 import { useAppMutation } from "#/components/ui/useAppMutation";
+import { destinationCapabilities } from "#/config/backup-drivers.ts";
 import { DATABASE_TEMPLATE_ID } from "#/config/database-engines.ts";
 import {
 	databaseRowRequirements,
 	type Permission,
 } from "#/config/permissions.ts";
 import { APP_NAME } from "#/config/shared.ts";
-import { backupStatuses } from "#/config/status.ts";
+import { backupDrillStatuses, backupStatuses } from "#/config/status.ts";
 import {
 	deleteBackupFn,
 	verifyBackupFn,
 } from "#/features/backups/backups.functions.ts";
+import { destinationsQueryOptions } from "#/features/backups/backups.query.ts";
 import type { BackupDTO } from "#/features/backups/schema.ts";
 import { errorInfo } from "#/libs/coded.ts";
 import { LocalizedLink } from "#/libs/i18n.ts";
 import { formatBytes, formatDate, formatDuration } from "#/libs/intl.ts";
+import { toneColors } from "#/theme/tokens.ts";
+import { DrillResultModal } from "./DrillResultModal";
+import { DrillStartModal } from "./DrillStartModal";
 import { RestoreModal } from "./RestoreModal";
 
 /** Backup runs with download, restore and delete. */
@@ -52,8 +58,15 @@ export const BackupsTable: React.FC<{
 	const queryClient = useQueryClient();
 	const [restoring, setRestoring] = useState<BackupDTO | null>(null);
 	const [job, setJob] = useState<{ id: string; title: string } | null>(null);
-	const refresh = () =>
-		queryClient.invalidateQueries({ queryKey: ["backups"] });
+	const [drilling, setDrilling] = useState<BackupDTO | null>(null);
+	const [drillId, setDrillId] = useState<string | null>(null);
+	const destinations = useQuery(destinationsQueryOptions);
+	const refreshDrills = () =>
+		queryClient.invalidateQueries({ queryKey: ["backup-drills"] });
+	const refresh = () => {
+		refreshDrills();
+		return queryClient.invalidateQueries({ queryKey: ["backups"] });
+	};
 
 	const remove = useAppMutation({
 		mutationFn: async (id: string) => await deleteBackupFn({ data: { id } }),
@@ -138,17 +151,50 @@ export const BackupsTable: React.FC<{
 					)}
 					{row.verifiedAt && row.status === "success" && (
 						<Tooltip
-							label={i18n._("Verified {date}", {
-								date: formatDate(i18n.locale, row.verifiedAt, {
-									dateStyle: "medium",
-									timeStyle: "short",
-								}),
-							})}
+							label={i18n._(
+								"Archive checked {date}: checksum and members intact. A restore drill proves it restores.",
+								{
+									date: formatDate(i18n.locale, row.verifiedAt, {
+										dateStyle: "medium",
+										timeStyle: "short",
+									}),
+								},
+							)}
 						>
 							<Badge size="xs" variant="light" color="green">
-								{i18n._("verified")}
+								{i18n._("archive verified")}
 							</Badge>
 						</Tooltip>
+					)}
+					{row.lastDrill && (
+						<UnstyledButton
+							onClick={() => setDrillId(row.lastDrill?.id ?? null)}
+							aria-label={i18n._("Restore drill result")}
+						>
+							<Tooltip
+								label={i18n._("Last restore drill: {date}", {
+									date: formatDate(i18n.locale, row.lastDrill.startedAt, {
+										dateStyle: "medium",
+										timeStyle: "short",
+									}),
+								})}
+							>
+								<Badge
+									size="xs"
+									variant="outline"
+									color={
+										toneColors[backupDrillStatuses[row.lastDrill.status].tone]
+									}
+									style={{ cursor: "pointer" }}
+								>
+									{i18n._("drill: {status}", {
+										status: i18n._(
+											backupDrillStatuses[row.lastDrill.status].label,
+										),
+									})}
+								</Badge>
+							</Tooltip>
+						</UnstyledButton>
 					)}
 				</Group>
 			),
@@ -227,6 +273,20 @@ export const BackupsTable: React.FC<{
 										{i18n._("Restore…")}
 									</Menu.Item>
 								)}
+							{row.status === "success" &&
+								row.kind !== "panel" &&
+								can("backup.drill", row) && (
+									<Menu.Item onClick={() => setDrilling(row)}>
+										{i18n._("Run restore drill…")}
+									</Menu.Item>
+								)}
+							{row.lastDrill && (
+								<Menu.Item
+									onClick={() => setDrillId(row.lastDrill?.id ?? null)}
+								>
+									{i18n._("Last drill result")}
+								</Menu.Item>
+							)}
 							{(row.status === "success" || row.status === "corrupt") &&
 								row.checksum &&
 								can("backup.create") && (
@@ -276,6 +336,29 @@ export const BackupsTable: React.FC<{
 				backup={restoring}
 				onClose={() => setRestoring(null)}
 				onStarted={(id, title) => setJob({ id, title })}
+			/>
+			<DrillStartModal
+				backup={drilling}
+				onServer={
+					destinationCapabilities(
+						destinations.data?.find(
+							(item) => item.id === drilling?.destinationId,
+						)?.type ?? "",
+					).onServer
+				}
+				onClose={() => setDrilling(null)}
+				onStarted={(id, title) => {
+					setJob({ id, title });
+					refreshDrills();
+				}}
+			/>
+			<DrillResultModal
+				drillId={drillId}
+				onClose={() => setDrillId(null)}
+				onViewLog={(id) => {
+					setDrillId(null);
+					setJob({ id, title: i18n._("Restore drill") });
+				}}
 			/>
 			<AppJobDrawer
 				job={job}

@@ -88,6 +88,10 @@ export const jobTitles = {
 		msg({ id: "Recover {services}" }),
 	),
 	backup_verify: title<{ file: string }>(msg({ id: "Verify {file}" })),
+	backup_drill: title<App>(msg({ id: "Restore drill of {app}" })),
+	backup_drill_cleanup: title<App>(
+		msg({ id: "Remove the restore drill copy of {app}" }),
+	),
 	workdir_sweep: title<{ server: string }>(
 		msg({ id: "Clean up leftovers on {server}" }),
 	),

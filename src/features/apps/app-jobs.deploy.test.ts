@@ -1761,6 +1761,22 @@ describe("a changed single-file bind recreates its services", () => {
 		expect(recreates()).toHaveLength(1);
 	});
 
+	it("a data-only deploy (restore drill) stops after beforeUp", async () => {
+		let hooked = false;
+		const outcome = await runDeploy("app-1", "deploy", undefined, ctx(), {
+			beforeUp: async () => {
+				hooked = true;
+			},
+			dataOnly: true,
+		});
+		expect(outcome).toEqual({ success: true });
+		expect(hooked).toBe(true);
+		expect(state.commands.some((c) => c.includes(" up -d"))).toBe(false);
+		expect(state.commands.some((c) => c.includes("traefik"))).toBe(false);
+		expect(codes()).not.toContain("deploy.running");
+		expect(state.row.status).toBe("stopped");
+	});
+
 	it("a refresh that changes no mounted file warns of nothing", async () => {
 		await deployed();
 		state.clock = 200;

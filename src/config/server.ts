@@ -612,6 +612,23 @@ const ConfigSchema = z.object({
 	BACKUP_DOWNLOAD_BUFFER_BYTES: int(8 * 1024 * 1024),
 	/** Shortest allowed interval between two scheduled backups. */
 	BACKUP_MIN_INTERVAL_MINUTES: int(60),
+	/** Shortest allowed interval between two scheduled restore drills. */
+	BACKUP_DRILL_MIN_INTERVAL_MINUTES: int(1440),
+	/**
+	 * Free space a drill needs before its archive is downloaded, as a
+	 * multiple of the archive's size (download, extracted members, the
+	 * restored copy); checked again with the real sizes once extracted.
+	 */
+	BACKUP_DRILL_SPACE_FACTOR: z.coerce.number().min(1).max(100).default(4),
+	/** Free space left over after a drill's needs, in MiB. */
+	BACKUP_DRILL_HEADROOM_MB: int(1024),
+	/** Checks stored per drill (the rest are counted in a summary row). */
+	BACKUP_DRILL_MAX_CHECKS: int(500),
+	/** Run one restore drill missed while Nitrobase was down, at boot. */
+	BACKUP_DRILL_CATCH_UP: z
+		.enum(["true", "false"])
+		.default("true")
+		.transform((value) => value === "true"),
 	/** PBKDF2 iterations of the self-backup encryption (openssl -iter). */
 	SELF_BACKUP_PBKDF2_ITERATIONS: int(200_000),
 	/** pg_dump used for the Nitrobase self-backup (must match the DB major). */

@@ -10,6 +10,7 @@ import { notificationChannels } from "#/db/schema/platform.ts";
 import { servers } from "#/db/schema/server.ts";
 import { users } from "#/db/schema/user.ts";
 import { listAllDomains } from "#/features/apps/domains.server.ts";
+import { notDrillApp } from "#/features/apps/drill-filter.ts";
 import type { DomainCheckStatus } from "#/features/apps/schema.ts";
 import type { Actor } from "#/features/auth/access.ts";
 import { listJobs } from "#/features/deployments/jobs.server.ts";
@@ -118,7 +119,7 @@ export async function getDashboard(actor: Actor): Promise<DashboardData> {
 					templateId: apps.templateId,
 				})
 				.from(apps)
-				.where(eq(apps.teamId, actor.teamId)),
+				.where(and(eq(apps.teamId, actor.teamId), notDrillApp())),
 			listAllDomains(actor),
 			listJobs(actor, { limit: 50 }),
 			listAlerts(actor, { status: "open", limit: 50 }),

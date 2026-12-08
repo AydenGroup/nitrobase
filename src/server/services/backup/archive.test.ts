@@ -21,10 +21,55 @@ import {
 	parseWorkDirListing,
 	removeWorkDirsCommand,
 	restoreSourceCommand,
+	restoreTargets,
 	sizesCommand,
 	sweepWorkDirsCommand,
 	verifyManifest,
 } from "./archive";
+
+describe("restoreTargets", () => {
+	const member = (path: string, kind: "path" | "volume", source: string) => ({
+		path,
+		kind,
+		source,
+		sha256: "a".repeat(64),
+		size: 1,
+	});
+
+	it("restores what the plan lists, skips the rest", () => {
+		const { targets, skipped } = restoreTargets(
+			[
+				member("files/0.tar", "path", "pb_data"),
+				member("files/1.tar", "path", "gone"),
+				member("volumes/0.tar", "volume", "data"),
+				member("volumes/1.tar", "volume", "old"),
+				member("volumes/2.tar", "volume", "unlisted"),
+			],
+			{ paths: ["pb_data"], volumes: ["data", "old"] },
+			{ data: "app-1_data", unlisted: "app-1_unlisted" },
+			"/opt/apps/app-1",
+		);
+		expect(targets).toEqual([
+			{
+				member: "files/0.tar",
+				target: "/opt/apps/app-1/pb_data",
+				source: "pb_data",
+				volume: false,
+			},
+			{
+				member: "volumes/0.tar",
+				target: "app-1_data",
+				source: "data",
+				volume: true,
+			},
+		]);
+		expect(skipped.map((item) => item.source)).toEqual([
+			"gone",
+			"old",
+			"unlisted",
+		]);
+	});
+});
 
 const sha = (char: string) => char.repeat(64);
 const base = {
@@ -255,6 +300,14 @@ describe("commands", () => {
 				"true",
 			].join("\n"),
 		);
+	});
+
+	it("never removes the folder of a running job, however old", () => {
+		const root = "/etc/nitrobase/backup-work";
+		const live = `${root}/drill-a1b2c3d4e5f6`;
+		const command = sweepWorkDirsCommand(root, 361.2, [live], [live]);
+		expect(command).toContain(`-mmin +362 ! -path '${live}' -print`);
+		expect(command).not.toContain(`rm -rf -- '${live}'`);
 	});
 
 	it("lists and removes chosen staging folders only under the root", () => {

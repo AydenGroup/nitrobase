@@ -28,6 +28,7 @@ import {
 	readEnvValues,
 	resolveServerIps,
 } from "#/features/apps/apps.server.ts";
+import { notDrillApp } from "#/features/apps/drill-filter.ts";
 import type { AppRow } from "#/features/apps/schema.ts";
 import { type Actor, assertCanAccess } from "#/features/auth/access.ts";
 import { startJob } from "#/features/deployments/deployments.server.ts";
@@ -179,6 +180,7 @@ export async function listDatabases(actor: Actor): Promise<DatabaseListItem[]> {
 			and(
 				eq(apps.teamId, actor.teamId),
 				eq(apps.templateId, DATABASE_TEMPLATE_ID),
+				notDrillApp(),
 			),
 		)
 		.orderBy(desc(apps.createdAt));

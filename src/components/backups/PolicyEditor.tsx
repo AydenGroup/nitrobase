@@ -1,28 +1,19 @@
 import { useLingui } from "@lingui/react";
 import {
 	Button,
+	Divider,
 	Group,
 	NumberInput,
-	SegmentedControl,
 	Select,
 	Stack,
 	Switch,
 	Text,
-	TextInput,
 } from "@mantine/core";
-import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useState } from "react";
 import { destinationCapabilities } from "#/config/backup-drivers.ts";
-import { APP_NAME, BACKUP_POLICY, MAX_DAYS } from "#/config/shared.ts";
-import { schedulerClockQueryOptions } from "#/features/backups/backups.query.ts";
+import { BACKUP_POLICY, MAX_DAYS } from "#/config/shared.ts";
 import type { DestinationDTO, PolicyDTO } from "#/features/backups/schema.ts";
-import {
-	buildSchedule,
-	nextRunAt,
-	parseSchedule,
-	type SchedulePreset,
-} from "#/libs/cron.ts";
-import { formatDate, formatUtcOffset } from "#/libs/intl.ts";
+import { ScheduleFields } from "./ScheduleFields";
 
 export interface PolicyValues {
 	destinationId: string;
@@ -31,7 +22,14 @@ export interface PolicyValues {
 	keepDays: number | null;
 	includeManual?: boolean;
 	enabled: boolean;
+	/** Restore drills (app policies): null turns them off. */
+	drillCron?: string | null;
+	/** Null: the app's own server. */
+	drillServerId?: string | null;
 }
+
+/** Sentinel of the drill server select: the app's own server. */
+const APP_SERVER = "app";
 
 /** Schedule + retention form shared by app policies and the self-backup. */
 export const PolicyEditor: React.FC<{
@@ -46,6 +44,8 @@ export const PolicyEditor: React.FC<{
 	extraValid?: boolean;
 	/** Offer "also prune manual backups" (app policies). */
 	manualRetention?: boolean;
+	/** Offer scheduled restore drills on these servers (app policies). */
+	drillServers?: { value: string; label: string }[];
 }> = ({
 	policy,
 	destinations,
@@ -56,18 +56,13 @@ export const PolicyEditor: React.FC<{
 	children,
 	extraValid = true,
 	manualRetention = false,
+	drillServers,
 }) => {
 	const { i18n } = useLingui();
-	const initial = parseSchedule(policy?.cron ?? BACKUP_POLICY.defaultCron);
 	const [destinationId, setDestinationId] = useState<string | null>(
 		policy?.destinationId ?? destinations[0]?.id ?? null,
 	);
-	const [preset, setPreset] = useState<SchedulePreset>(initial.preset);
-	const [hour, setHour] = useState(initial.hour);
-	const [weekday, setWeekday] = useState(initial.weekday);
-	const [custom, setCustom] = useState(
-		policy?.cron ?? BACKUP_POLICY.defaultCron,
-	);
+	const [cron, setCron] = useState(policy?.cron ?? BACKUP_POLICY.defaultCron);
 	const [keepLast, setKeepLast] = useState<number | null>(
 		policy?.keepLast ?? BACKUP_POLICY.defaultKeepLast,
 	);
@@ -78,6 +73,13 @@ export const PolicyEditor: React.FC<{
 	const [includeManual, setIncludeManual] = useState(
 		policy?.includeManual ?? false,
 	);
+	const [drills, setDrills] = useState(!!policy?.drillCron);
+	const [drillCron, setDrillCron] = useState(
+		policy?.drillCron ?? BACKUP_POLICY.defaultDrillCron,
+	);
+	const [drillServer, setDrillServer] = useState(
+		policy?.drillServerId ?? APP_SERVER,
+	);
 	useEffect(() => {
 		if (!destinationId && destinations[0]) setDestinationId(destinations[0].id);
 	}, [destinations, destinationId]);
@@ -87,22 +89,9 @@ export const PolicyEditor: React.FC<{
 			onChange?.();
 			set(value);
 		};
-	const clock = useQuery(schedulerClockQueryOptions);
-	// Next run in the scheduler's zone, shown in the viewer's.
-	const cron = buildSchedule({ preset, hour, weekday }, custom);
-	const nextRun = nextRunAt(cron, { timezone: clock.data?.timeZone });
-	const weekdays = Array.from({ length: 7 }, (_, day) => ({
-		value: String(day),
-		// 2023-01-01 was a Sunday (cron day 0).
-		label: formatDate(i18n.locale, new Date(Date.UTC(2023, 0, 1 + day)), {
-			weekday: "long",
-			timeZone: "UTC",
-		}),
-	}));
-	const hours = Array.from({ length: 24 }, (_, value) => ({
-		value: String(value),
-		label: `${String(value).padStart(2, "0")}:00`,
-	}));
+	const onServer = destinationCapabilities(
+		destinations.find((item) => item.id === destinationId)?.type ?? "",
+	).onServer;
 
 	return (
 		<Stack gap="sm">
@@ -117,9 +106,7 @@ export const PolicyEditor: React.FC<{
 				allowDeselect={false}
 				placeholder={i18n._("Add a destination first")}
 			/>
-			{destinationCapabilities(
-				destinations.find((item) => item.id === destinationId)?.type ?? "",
-			).onServer && (
+			{onServer && (
 				<Text size="xs" c="yellow">
 					{i18n._(
 						"This destination is a folder on the app's own server: not an off-site copy, it is lost with the server.",
@@ -127,74 +114,12 @@ export const PolicyEditor: React.FC<{
 				</Text>
 			)}
 			{children}
-			<Stack gap={4}>
-				<Text size="sm" fw={500}>
-					{i18n._("Schedule")}
-				</Text>
-				<SegmentedControl
-					value={preset}
-					onChange={(value) => changed(setPreset)(value as SchedulePreset)}
-					data={[
-						{ value: "daily", label: i18n._("Daily") },
-						{ value: "weekly", label: i18n._("Weekly") },
-						{ value: "custom", label: i18n._("Custom (cron)") },
-					]}
-				/>
-			</Stack>
-			<Group grow>
-				{preset === "weekly" && (
-					<Select
-						label={i18n._("Day")}
-						data={weekdays}
-						value={String(weekday)}
-						onChange={(value) => value && changed(setWeekday)(Number(value))}
-						allowDeselect={false}
-					/>
-				)}
-				{preset !== "custom" ? (
-					<Select
-						label={
-							clock.data
-								? i18n._("Time ({zone}, {offset})", {
-										zone: clock.data.timeZone,
-										offset: formatUtcOffset(clock.data.offsetMinutes),
-									})
-								: i18n._("Time")
-						}
-						description={i18n._("The time zone of the {appName} server", {
-							appName: APP_NAME,
-						})}
-						data={hours}
-						value={String(hour)}
-						onChange={(value) => value && changed(setHour)(Number(value))}
-						allowDeselect={false}
-					/>
-				) : (
-					<TextInput
-						label={i18n._("Cron expression")}
-						description={i18n._(
-							"minute hour day month weekday, e.g. 30 2 * * 1-5",
-						)}
-						value={custom}
-						onChange={(event) => changed(setCustom)(event.currentTarget.value)}
-						ff="monospace"
-					/>
-				)}
-			</Group>
-			{enabled && (
-				<Text size="xs" c="dimmed">
-					{nextRun
-						? i18n._("Next run: {date}", {
-								date: formatDate(i18n.locale, nextRun, {
-									dateStyle: "full",
-									timeStyle: "short",
-								}),
-							})
-						: preset === "custom"
-							? i18n._("Not a valid cron expression yet.")
-							: null}
-				</Text>
-			)}
+			<ScheduleFields
+				label={i18n._("Schedule")}
+				initialCron={cron}
+				onChange={changed(setCron)}
+				showNextRun={enabled}
+			/>
 			<Group grow align="flex-start">
 				<NumberInput
 					label={i18n._("Keep the last")}
@@ -244,6 +169,54 @@ export const PolicyEditor: React.FC<{
 				checked={enabled}
 				onChange={(event) => changed(setEnabled)(event.currentTarget.checked)}
 			/>
+			{drillServers && (
+				<>
+					<Divider label={i18n._("Restore drills")} labelPosition="left" />
+					<Switch
+						label={i18n._("Scheduled restore drills")}
+						description={i18n._(
+							"Restores the newest backup on this destination into a throwaway copy, compares its volumes, folders and database tables with the archive, then removes the copy. Only the database service (and the services it depends on) starts: the app's web, worker and cron services never run, and the app itself is not touched. Jobs stored in the database (pg_cron, MySQL events) may run in the copy meanwhile: schedule drills off-peak. Drills run only while scheduled backups are enabled.",
+						)}
+						checked={drills}
+						onChange={(event) =>
+							changed(setDrills)(event.currentTarget.checked)
+						}
+					/>
+					{drills && (
+						<>
+							<ScheduleFields
+								label={i18n._("Drill schedule")}
+								initialCron={drillCron}
+								onChange={changed(setDrillCron)}
+							/>
+							<Select
+								label={i18n._("Drill server")}
+								description={
+									onServer
+										? i18n._(
+												"A server-folder backup can only be restored on the server that holds it.",
+											)
+										: i18n._(
+												"Needs free disk space for the archive and a full copy of the data.",
+											)
+								}
+								data={[
+									{
+										value: APP_SERVER,
+										label: onServer
+											? i18n._("The server that holds the backup")
+											: i18n._("The app's server"),
+									},
+									...(onServer ? [] : drillServers),
+								]}
+								value={onServer ? APP_SERVER : drillServer}
+								onChange={(value) => value && changed(setDrillServer)(value)}
+								allowDeselect={false}
+							/>
+						</>
+					)}
+				</>
+			)}
 			{error && (
 				<Text size="sm" c="red">
 					{error}
@@ -262,6 +235,13 @@ export const PolicyEditor: React.FC<{
 							keepDays,
 							...(manualRetention && { includeManual }),
 							enabled,
+							...(drillServers && {
+								drillCron: drills ? drillCron : null,
+								drillServerId:
+									drills && !onServer && drillServer !== APP_SERVER
+										? drillServer
+										: null,
+							}),
 						})
 					}
 				>

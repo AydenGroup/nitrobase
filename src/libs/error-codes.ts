@@ -520,6 +520,24 @@ export interface ErrorParamsMap
 	BACKUP_RESTORE_GIT_CLONE: Record<never, never>;
 	BACKUP_RESTORE_NO_SPEC: Record<never, never>;
 	BACKUP_RESTORE_LOCAL_ONLY: Record<never, never>;
+	RESTORE_VOLUME_NOT_OWNED: { volumes: CodedValue };
+	DRILL_NOT_FOUND: Record<never, never>;
+	DRILL_DISK_SPACE: { needed: CodedValue; free: CodedValue };
+	DRILL_INTERRUPTED: Record<never, never>;
+	DRILL_STATS_UNREADABLE: Record<never, never>;
+	DRILL_STATS_FAILED: { detail: string };
+	DRILL_INSPECT_FAILED: { detail: string };
+	DRILL_FILES_MISMATCH: Record<never, never>;
+	DRILL_TABLE_MISSING: Record<never, never>;
+	DRILL_ROWS_MISMATCH: Record<never, never>;
+	DRILL_DUMP_UNPARSED: Record<never, never>;
+	DRILL_DATABASE_NOT_COMPARED: Record<never, never>;
+	DRILL_DATABASE_SQL_ERRORS: { count: number };
+	DRILL_MEMBER_SKIPPED: Record<never, never>;
+	DRILL_CHECKS_TRUNCATED: { count: number };
+	DRILL_TEARDOWN_FAILED: { error: CodedValue };
+	DRILL_CHECKS_FAILED: { count: number };
+	BACKUP_DRILL_TOO_FREQUENT: { minutes: number };
 	SETUP_ROOT_REQUIRED: Record<never, never>;
 	SETUP_DISTRO_UNSUPPORTED: { distro: string; supported: CodedValue };
 	SETUP_PACKAGE_MANAGER_MISSING: { tool: string };
@@ -2236,6 +2254,60 @@ export const errorCodes = {
 	}),
 	BACKUP_RESTORE_LOCAL_ONLY: msg({
 		id: "This backup cannot be restored: a server-folder backup can only be restored on the server that holds it.",
+	}),
+	RESTORE_VOLUME_NOT_OWNED: msg({
+		id: "This backup cannot be restored into a new app or a restore drill: volume {volumes} is external (shared with the original app), and restoring would replace its data. Restore over the app itself instead.",
+	}),
+	DRILL_NOT_FOUND: msg({
+		id: "Restore drill not found",
+	}),
+	DRILL_DISK_SPACE: msg({
+		id: "Not enough free disk space on the server for a restore drill: about {needed} needed, {free} free.",
+	}),
+	DRILL_INTERRUPTED: msg({
+		id: "The restore drill was interrupted by a restart; its throwaway copy is removed by the cleanup.",
+	}),
+	DRILL_STATS_UNREADABLE: msg({
+		id: "Could not read the file statistics of the restored data.",
+	}),
+	DRILL_STATS_FAILED: msg({
+		id: "Could not count the files of the restored data.",
+	}),
+	DRILL_INSPECT_FAILED: msg({
+		id: "Could not compare the restored database with its dump.",
+	}),
+	DRILL_FILES_MISMATCH: msg({
+		id: "The restored files differ from the archive (number of files or bytes).",
+	}),
+	DRILL_TABLE_MISSING: msg({
+		id: "The table is in the dump but not in the restored database.",
+	}),
+	DRILL_ROWS_MISMATCH: msg({
+		id: "The restored table does not hold the rows of the dump.",
+	}),
+	DRILL_DUMP_UNPARSED: msg({
+		id: "Part of the dump could not be read: not compared.",
+	}),
+	DRILL_DATABASE_NOT_COMPARED: msg({
+		id: "Loaded without errors; this database type does not support comparing contents.",
+	}),
+	DRILL_DATABASE_SQL_ERRORS: msg({
+		id: "Loaded with {count, plural, one {# SQL error} other {# SQL errors}} (see the job log).",
+	}),
+	DRILL_MEMBER_SKIPPED: msg({
+		id: "Not restored: not a backup path or volume of this template version.",
+	}),
+	DRILL_CHECKS_TRUNCATED: msg({
+		id: "{count, plural, one {# more check is} other {# more checks are}} not stored.",
+	}),
+	DRILL_TEARDOWN_FAILED: msg({
+		id: "The throwaway copy could not be removed completely ({error}); the cleanup retries it.",
+	}),
+	DRILL_CHECKS_FAILED: msg({
+		id: "{count, plural, one {# check} other {# checks}} of the restored copy did not match the backup.",
+	}),
+	BACKUP_DRILL_TOO_FREQUENT: msg({
+		id: "Restore drills can run at most every {minutes} minutes.",
 	}),
 	SETUP_ROOT_REQUIRED: msg({
 		id: "Bootstrap requires root access on a Linux server with systemd.",

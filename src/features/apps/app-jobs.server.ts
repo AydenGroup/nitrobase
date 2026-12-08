@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq, isNotNull } from "drizzle-orm";
 import { parse as parseYaml } from "yaml";
 import { matchFailureSignature } from "#/config/failure-signatures.ts";
 import type { JobLogEvent } from "#/config/job-log-events.ts";
@@ -1272,6 +1272,12 @@ export async function runDeploy(
 		 * longer name once the new one went live).
 		 */
 		pin?: PinnedVersion;
+		/**
+		 * Stop after `beforeUp` (a restore drill): no `up`, routes, health
+		 * wait, dependents or source follow-up. Only what `beforeUp` started
+		 * runs; the app is left `stopped`.
+		 */
+		dataOnly?: boolean;
 	} = {},
 ): Promise<JobOutcome> {
 	const [row] = await db.select().from(apps).where(eq(apps.id, appId)).limit(1);
@@ -1393,6 +1399,10 @@ export async function runDeploy(
 		await markInitialised(app, rendered.values);
 		if (options.beforeUp) {
 			await options.beforeUp({ executor, location, rendered, app });
+		}
+		if (options.dataOnly) {
+			await setStatus(app.id, { status: "stopped", ...lastErrorColumns(null) });
+			return { success: true };
 		}
 		// Which containers `up` recreates or (re)starts (BUG-023).
 		const before = await readIdentities(executor, location, ctx);
@@ -2572,6 +2582,18 @@ export async function assertCanCancelJob(
 	actor: Actor,
 	job: { appId: string | null },
 ): Promise<void> {
-	if (job.appId) await getAppRow(actor, job.appId, "app.deploy");
-	else assertCanAccess(actor, "server.manage");
+	if (!job.appId) {
+		assertCanAccess(actor, "server.manage");
+		return;
+	}
+	const [copy] = await db
+		.select({ teamId: apps.teamId, drillId: apps.drillId })
+		.from(apps)
+		.where(and(eq(apps.id, job.appId), isNotNull(apps.drillId)))
+		.limit(1);
+	// A restore drill's copy (hidden from getAppRow): who runs drills may
+	// cancel one; its teardown still runs.
+	if (copy?.drillId) {
+		assertCanAccess(actor, copy, "backup.drill", "APP_NOT_FOUND");
+	} else await getAppRow(actor, job.appId, "app.deploy");
 }

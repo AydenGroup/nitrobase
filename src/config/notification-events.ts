@@ -187,6 +187,28 @@ export const notificationEvents: EventDefinition[] = [
 		defaultEnabled: true,
 	},
 	{
+		id: "backup.drill_failed",
+		label: msg({ id: "Restore drill failed" }),
+		category: "backups",
+		severity: "error",
+		title: msg({ id: "Restore drill failed: {target}" }),
+		body: msg({
+			id: "The backup of {target} from {date} did not restore cleanly in a throwaway copy: {error}",
+		}),
+		defaultEnabled: true,
+	},
+	{
+		id: "backup.drill_passed",
+		label: msg({ id: "Restore drill passed" }),
+		category: "backups",
+		severity: "info",
+		title: msg({ id: "Restore drill passed: {target}" }),
+		body: msg({
+			id: "The backup of {target} from {date} restored in a throwaway copy and matched the archive ({result}).",
+		}),
+		defaultEnabled: false,
+	},
+	{
 		id: "backup.stale",
 		label: msg({ id: "No recent successful backup" }),
 		category: "backups",

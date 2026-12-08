@@ -1,6 +1,14 @@
+import type { DrillCheck } from "#/config/backup-drill.ts";
 import { shellQuote as q } from "#/server/services/executor.ts";
 import { TemplateError } from "#/server/services/templates/naming.ts";
 import { internalError } from "#/utils/error.ts";
+import {
+	compareTables,
+	POSTGRES_EXPECTED_SCRIPT,
+	parsePostgresActual,
+	parsePostgresExpected,
+	postgresActualScript,
+} from "./inspect";
 
 /**
  * Database dump strategy contributed by a provider plugin (server side).
@@ -26,6 +34,28 @@ export interface DatabaseStrategy {
 	 * errors from objects the image already created are tolerated and listed.
 	 */
 	strict?: boolean;
+	/**
+	 * Row-level restore drill check (optional: without it a drill reports
+	 * the database as loaded, contents not compared).
+	 */
+	inspect?: DatabaseInspect;
+}
+
+/**
+ * How a restore drill compares a restored database with its dump. Both
+ * commands only read; names counted come from the catalog, never from the
+ * dump (#/server/services/backup/inspect.ts).
+ */
+export interface DatabaseInspect {
+	/**
+	 * `sh` script run in the tools image (no network, the dump read-only at
+	 * `"$1"`): prints the dump's facts.
+	 */
+	expectedScript: string;
+	/** Prints the restored database's facts (`docker exec`). */
+	actualCommand(container: string): string;
+	/** Pure comparison of both outputs. */
+	compare(expected: string, actual: string): DrillCheck[];
 }
 
 export function assertContainer(container: string): string {
@@ -82,5 +112,26 @@ done`;
 		// dropped, roles owning objects): errors don't stop the restore.
 		restoreCommand: (container) =>
 			`docker exec -i ${q(assertContainer(container))} psql -X -q -U ${q(user)} -d ${q(database)} -v ON_ERROR_STOP=0`,
+		inspect: postgresInspect({ mode: "cluster", user, database }),
+	};
+}
+
+/** Rows per table: the dump's COPY blocks vs `count(*)` of the restored tables. */
+export function postgresInspect(input: {
+	mode: "cluster" | "database";
+	user: string;
+	database: string;
+}): DatabaseInspect {
+	const script = postgresActualScript(input.mode);
+	return {
+		expectedScript: POSTGRES_EXPECTED_SCRIPT,
+		actualCommand: (container) =>
+			`docker exec ${q(assertContainer(container))} sh -c ${q(script)} sh ${q(assertRole(input.user))} ${q(input.database)}`,
+		compare: (expected, actual) =>
+			compareTables(
+				parsePostgresExpected(expected, input.database),
+				parsePostgresActual(actual),
+				{ scoped: input.mode === "cluster" },
+			),
 	};
 }

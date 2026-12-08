@@ -10,6 +10,7 @@ import { registerAppUpdateSchedules } from "#/features/app-updates/app-updates.s
 import {
 	registerBackupSchedules,
 	registerBackupWorkSweep,
+	registerDrillSweep,
 } from "#/features/backups/policies.server.ts";
 import { recoverOrphanedJobs } from "#/features/deployments/deployments.server.ts";
 import { registerMonitoring } from "#/features/monitoring/service.server.ts";
@@ -34,6 +35,8 @@ export function startBackgroundWork(): void {
 	registerNotificationDispatcher();
 	registerPlatformSchedules();
 	registerBackupWorkSweep();
+	// Restore drill copies a dead panel left behind (after its boot delay).
+	registerDrillSweep();
 	registerMonitoring();
 	// Once per server: app containers off their service-name aliases (BUG-006).
 	registerNetworkMigration();
