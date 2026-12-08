@@ -3,6 +3,7 @@ import { getConfig } from "#/config/server.ts";
 import { isUniqueViolation } from "#/db/errors.ts";
 import { db } from "#/db/index.ts";
 import { apps, domains } from "#/db/schema/apps.ts";
+import { notDrillApp } from "#/features/apps/drill-filter.ts";
 import { type Actor, systemActor } from "#/features/auth/access.ts";
 import {
 	onServerIdle,
@@ -447,7 +448,13 @@ export function registerPendingRoutes(): void {
 				db
 					.select({ appId: apps.id, teamId: apps.teamId })
 					.from(apps)
-					.where(and(eq(apps.serverId, serverId), eq(apps.routesPending, true)))
+					.where(
+						and(
+							eq(apps.serverId, serverId),
+							eq(apps.routesPending, true),
+							notDrillApp(),
+						),
+					)
 					.orderBy(apps.updatedAt)
 					.limit(20),
 			startRoutes: async (appId, teamId) => {
@@ -470,7 +477,7 @@ export async function listAllDomains(actor: Actor): Promise<DomainListItem[]> {
 		.select({ domain: domains, appName: apps.name, serverId: apps.serverId })
 		.from(domains)
 		.innerJoin(apps, eq(apps.id, domains.appId))
-		.where(eq(apps.teamId, actor.teamId))
+		.where(and(eq(apps.teamId, actor.teamId), notDrillApp()))
 		.orderBy(domains.host);
 	return rows.map((row) => ({
 		...row.domain,

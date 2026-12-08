@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { jobTitle } from "#/config/job-titles.ts";
 import { getConfig, hostPaths } from "#/config/server.ts";
 import { db } from "#/db/index.ts";
@@ -8,6 +8,7 @@ import {
 	registerPendingRoutes,
 	resetPendingRoutesBackoff,
 } from "#/features/apps/domains.server.ts";
+import { notDrillApp } from "#/features/apps/drill-filter.ts";
 import type { Actor } from "#/features/auth/access.ts";
 import type { JobLogger } from "#/features/deployments/deployments.server.ts";
 import {
@@ -170,7 +171,8 @@ async function runTunnel(
 			const flagged = await db
 				.update(apps)
 				.set({ routesPending: true })
-				.where(eq(apps.serverId, server.id))
+				// Drill copies have no routes, ever.
+				.where(and(eq(apps.serverId, server.id), notDrillApp()))
 				.returning({ id: apps.id });
 			registerPendingRoutes();
 			resetPendingRoutesBackoff(flagged.map((row) => row.id));

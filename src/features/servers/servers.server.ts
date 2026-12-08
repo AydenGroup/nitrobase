@@ -10,6 +10,7 @@ import { DEFAULT_SSH_KEY_TYPE } from "#/config/ssh-key-types.ts";
 import { db } from "#/db/index.ts";
 import { apps } from "#/db/schema/apps.ts";
 import { deployments, servers } from "#/db/schema/server.ts";
+import { notDrillApp } from "#/features/apps/drill-filter.ts";
 import type { Actor } from "#/features/auth/access.ts";
 import { assertCanAccess } from "#/features/auth/access.ts";
 import type { JobLogger } from "#/features/deployments/deployments.server.ts";
@@ -156,7 +157,13 @@ export async function listServerSummaries(
 				total: sql<number>`count(*)`.mapWith(Number),
 			})
 			.from(apps)
-			.where(and(eq(apps.teamId, actor.teamId), inArray(apps.serverId, ids)))
+			.where(
+				and(
+					eq(apps.teamId, actor.teamId),
+					inArray(apps.serverId, ids),
+					notDrillApp(),
+				),
+			)
 			.groupBy(apps.serverId),
 		serverHealthSummaries(ids),
 	]);

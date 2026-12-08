@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { getConfig } from "#/config/server.ts";
 import { db } from "#/db/index.ts";
 import { apps } from "#/db/schema/apps.ts";
+import { notDrillApp } from "#/features/apps/drill-filter.ts";
 import {
 	isAppBusy,
 	isServerBusy,
@@ -308,7 +309,7 @@ async function currentExpectations(
 			stoppedServices: sql<string[] | null>`${apps.inputs}->'stoppedServices'`,
 		})
 		.from(apps)
-		.where(eq(apps.serverId, loop.serverId));
+		.where(and(eq(apps.serverId, loop.serverId), notDrillApp()));
 	return appExpectations(
 		rows,
 		new Map(
@@ -332,7 +333,7 @@ async function collect(loop: Loop): Promise<TickSamples> {
 			composeDigest: sql<string | null>`md5(${apps.composeDeployed})`,
 		})
 		.from(apps)
-		.where(eq(apps.serverId, loop.serverId));
+		.where(and(eq(apps.serverId, loop.serverId), notDrillApp()));
 	await refreshOneShot(loop, appRows);
 	const ctx: CollectorContext = {
 		now,

@@ -6,6 +6,7 @@ import { db } from "#/db/index.ts";
 import { apps } from "#/db/schema/apps.ts";
 import { appUpdates } from "#/db/schema/updates.ts";
 import { getAppManifest, getAppRow } from "#/features/apps/apps.server.ts";
+import { notDrillApp } from "#/features/apps/drill-filter.ts";
 import type { AppRow } from "#/features/apps/schema.ts";
 import { sourceKindOf } from "#/features/apps/sources.server.ts";
 import { type Actor, systemActor } from "#/features/auth/access.ts";
@@ -191,6 +192,7 @@ async function checkAllApps(
 		.where(
 			and(
 				inArray(apps.status, [...CHECKABLE]),
+				notDrillApp(),
 				options.teamId ? eq(apps.teamId, options.teamId) : undefined,
 			),
 		);
@@ -279,7 +281,7 @@ export async function listAppUpdates(actor: Actor): Promise<AppUpdateView[]> {
 		.select({ app: apps, update: appUpdates })
 		.from(apps)
 		.leftJoin(appUpdates, eq(appUpdates.appId, apps.id))
-		.where(eq(apps.teamId, actor.teamId));
+		.where(and(eq(apps.teamId, actor.teamId), notDrillApp()));
 	return Promise.all(
 		rows.map(async ({ app, update }) =>
 			toView(app, update, await driverFor(app).catch(() => null)),
@@ -337,6 +339,7 @@ export async function dueAutoUpdates(): Promise<
 				ne(appUpdates.policy, "notify"),
 				isNotNull(appUpdates.latestVersion),
 				eq(apps.status, "running"),
+				notDrillApp(),
 			),
 		);
 	return rows.filter(
