@@ -175,7 +175,7 @@ export const PolicyEditor: React.FC<{
 					<Switch
 						label={i18n._("Scheduled restore drills")}
 						description={i18n._(
-							"Restores the newest backup on this destination into a throwaway copy, compares its volumes, folders and database tables with the archive, then removes the copy. Only the database service starts: the app's web, worker and cron services never run, and the app itself is not touched.",
+							"Restores the newest backup on this destination into a throwaway copy, compares its volumes, folders and database tables with the archive, then removes the copy. Only the database service (and the services it depends on) starts: the app's web, worker and cron services never run, and the app itself is not touched. Jobs stored in the database (pg_cron, MySQL events) may run in the copy meanwhile: schedule drills off-peak. Drills run only while scheduled backups are enabled.",
 						)}
 						checked={drills}
 						onChange={(event) =>
@@ -201,7 +201,12 @@ export const PolicyEditor: React.FC<{
 											)
 								}
 								data={[
-									{ value: APP_SERVER, label: i18n._("The app's server") },
+									{
+										value: APP_SERVER,
+										label: onServer
+											? i18n._("The server that holds the backup")
+											: i18n._("The app's server"),
+									},
 									...(onServer ? [] : drillServers),
 								]}
 								value={onServer ? APP_SERVER : drillServer}

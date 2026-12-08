@@ -155,10 +155,14 @@ export const AppBackupsTab: React.FC<{ overview: AppOverview }> = ({
 									policy={policy.data ?? null}
 									destinations={destinations.data}
 									manualRetention
-									drillServers={readyServers.map((server) => ({
-										value: server.id,
-										label: `${server.name} (${server.host})`,
-									}))}
+									drillServers={
+										can("backup.drill")
+											? readyServers.map((server) => ({
+													value: server.id,
+													label: `${server.name} (${server.host})`,
+												}))
+											: undefined
+									}
 									saving={save.isPending}
 									error={save.fieldError()}
 									onChange={save.clearFieldError}

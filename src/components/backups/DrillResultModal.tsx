@@ -100,7 +100,7 @@ export const DrillResultModal: React.FC<{
 					</Group>
 					<Text size="xs" c="dimmed">
 						{i18n._(
-							"The backup was restored into a throwaway copy that is removed afterwards. Only the database service ran: the app's own services were not started, so whether the app boots on this data is not checked.",
+							"The backup was restored into a throwaway copy that is removed afterwards. Only the database service (and the services it depends on) ran: the app's own services were not started, so whether the app boots on this data is not checked.",
 						)}
 					</Text>
 					{(row.error || row.errorCode) && (

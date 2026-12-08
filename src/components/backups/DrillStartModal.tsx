@@ -74,7 +74,7 @@ export const DrillStartModal: React.FC<{
 				</Text>
 				<Alert color="blue">
 					{i18n._(
-						"Only the database service starts: the app's web, worker and cron services never run, so no email, webhook or job is sent. The app itself and its data are not touched.",
+						"Only the database service (and the services it depends on) starts: the app's web, worker and cron services never run, so the app sends no email or webhook. Jobs stored in the database itself (pg_cron, MySQL events) may run in the copy while the drill runs: prefer off-peak hours. The app itself and its data are not touched.",
 					)}
 				</Alert>
 				<Select
@@ -83,7 +83,12 @@ export const DrillStartModal: React.FC<{
 						"Needs free disk space for the archive and a full copy of the data.",
 					)}
 					data={[
-						{ value: APP_SERVER, label: i18n._("The app's server") },
+						{
+							value: APP_SERVER,
+							label: onServer
+								? i18n._("The server that holds the backup")
+								: i18n._("The app's server"),
+						},
 						...(onServer
 							? []
 							: ready.map((server) => ({
