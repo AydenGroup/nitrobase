@@ -91,8 +91,12 @@ incopy { if ($0 == "\\.") { print "C " n " " copy; incopy = 0 } else n++; next }
 /^COPY .* FROM stdin;$/ { incopy = 1; n = 0; copy = substr($0, 6); next }
 END { if (incopy) print "U" }' "$1"`;
 
-/** Exact rows of every base table of the connected database. */
-const POSTGRES_COUNTS_SQL = `SELECT encode(convert_to(current_database(), 'UTF8'), 'hex') || ' ' || encode(convert_to(n.nspname, 'UTF8'), 'hex') || ' ' || encode(convert_to(c.relname, 'UTF8'), 'hex') || ' ' || (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM %I.%I', n.nspname, c.relname), false, true, '')))[1]::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind = 'r' AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_' ORDER BY 1;`;
+/**
+ * Exact rows of every base table of the connected database. `ONLY`: a
+ * dump's COPY of an inheritance parent (or TimescaleDB hypertable) holds
+ * its own rows, its children have their own COPY.
+ */
+const POSTGRES_COUNTS_SQL = `SELECT encode(convert_to(current_database(), 'UTF8'), 'hex') || ' ' || encode(convert_to(n.nspname, 'UTF8'), 'hex') || ' ' || encode(convert_to(c.relname, 'UTF8'), 'hex') || ' ' || (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM ONLY %I.%I', n.nspname, c.relname), false, true, '')))[1]::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind = 'r' AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_' ORDER BY 1;`;
 
 /**
  * Actual facts, run in the database container (`$1` user, `$2` database

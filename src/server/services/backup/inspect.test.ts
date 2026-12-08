@@ -210,7 +210,7 @@ describe("strategy inspect commands", () => {
 		const command = inspect?.actualCommand("app-1-db") ?? "";
 		expect(command.startsWith("docker exec 'app-1-db' sh -c ")).toBe(true);
 		expect(command).toContain('\\connect :"drill_db"');
-		expect(command).toContain("SELECT count(*) AS c FROM %I.%I");
+		expect(command).toContain("SELECT count(*) AS c FROM ONLY %I.%I");
 		expect(command.endsWith("sh 'supabase_admin' 'postgres'")).toBe(true);
 	});
 
