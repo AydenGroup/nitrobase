@@ -24,3 +24,12 @@ export const BACKUP_STATUSES = [
 	"failed",
 	"corrupt",
 ] as const;
+
+/** `backup_drills.status`: a restore drill (`warning`: passed with SQL errors). */
+export const BACKUP_DRILL_STATUSES = [
+	"running",
+	"passed",
+	"warning",
+	"failed",
+	"cancelled",
+] as const;
