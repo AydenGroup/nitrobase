@@ -905,7 +905,6 @@
 	"Not restored: not a backup path or volume of this template version.": "Không khôi phục: không phải đường dẫn hay volume sao lưu của phiên bản template này.",
 	"{count, plural, one {# more check is} other {# more checks are}} not stored.": "{count, plural, other {# mục kiểm tra khác}} không được lưu.",
 	"The throwaway copy could not be removed completely ({error}); the cleanup retries it.": "Không xóa được hoàn toàn bản sao tạm ({error}); tác vụ dọn dẹp sẽ thử lại.",
-	"Save a backup schedule first: scheduled restore drills use its destination.": "Hãy lưu lịch sao lưu trước: diễn tập khôi phục theo lịch dùng đích lưu trữ của nó.",
 	"{count, plural, one {# check} other {# checks}} of the restored copy did not match the backup.": "{count, plural, other {# mục kiểm tra}} của bản sao đã khôi phục không khớp với bản sao lưu.",
 	"Restore drills can run at most every {minutes} minutes.": "Diễn tập khôi phục chỉ có thể chạy tối đa mỗi {minutes} phút một lần.",
 	"Bootstrap requires root access on a Linux server with systemd.": "Khởi tạo cần quyền root trên máy chủ Linux có systemd.",

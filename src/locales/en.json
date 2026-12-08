@@ -905,7 +905,6 @@
 	"Not restored: not a backup path or volume of this template version.": "Not restored: not a backup path or volume of this template version.",
 	"{count, plural, one {# more check is} other {# more checks are}} not stored.": "{count, plural, one {# more check is} other {# more checks are}} not stored.",
 	"The throwaway copy could not be removed completely ({error}); the cleanup retries it.": "The throwaway copy could not be removed completely ({error}); the cleanup retries it.",
-	"Save a backup schedule first: scheduled restore drills use its destination.": "Save a backup schedule first: scheduled restore drills use its destination.",
 	"{count, plural, one {# check} other {# checks}} of the restored copy did not match the backup.": "{count, plural, one {# check} other {# checks}} of the restored copy did not match the backup.",
 	"Restore drills can run at most every {minutes} minutes.": "Restore drills can run at most every {minutes} minutes.",
 	"Bootstrap requires root access on a Linux server with systemd.": "Bootstrap requires root access on a Linux server with systemd.",
