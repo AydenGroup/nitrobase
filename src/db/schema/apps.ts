@@ -166,6 +166,13 @@ export const apps = pgTable(
 		/** Coded form of the error (see `ErrorInfo` in #/libs/coded.ts). */
 		lastErrorCode: text("last_error_code"),
 		lastErrorParams: jsonb("last_error_params").$type<CodedParams>(),
+		/**
+		 * Set: a restore drill's throwaway copy (`backup_drills.id`), left
+		 * out of every listing and background scan (`notDrillApp`). No
+		 * foreign key on purpose: a removed drill row must never turn its
+		 * leftover copy into a regular app; the drill sweep removes it.
+		 */
+		drillId: uuid("drill_id"),
 		createdAt: timestamp("created_at").defaultNow().notNull(),
 		updatedAt: timestamp("updated_at").defaultNow().notNull(),
 	},
