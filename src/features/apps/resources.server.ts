@@ -1,10 +1,9 @@
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { parse as parseYaml } from "yaml";
 import { getConfig } from "#/config/server.ts";
 import { db } from "#/db/index.ts";
 import { apps } from "#/db/schema/apps.ts";
 import { servers } from "#/db/schema/server.ts";
-import { notDrillApp } from "#/features/apps/drill-filter.ts";
 import type { Actor } from "#/features/auth/access.ts";
 import { withAppServerLock } from "#/features/deployments/deployments.server.ts";
 import type { ServerRow } from "#/features/servers/schema.ts";
@@ -93,11 +92,7 @@ export async function serverLimitTotals(
 	server: Pick<ServerRow, "id" | "requireLimits" | "defaultMemoryMb">,
 	options: { excludeAppId?: string } = {},
 ): Promise<{ memoryMb: number; cpus: number }> {
-	// Drill copies are short-lived and only start their database.
-	const rows = await db
-		.select()
-		.from(apps)
-		.where(and(eq(apps.serverId, server.id), notDrillApp()));
+	const rows = await db.select().from(apps).where(eq(apps.serverId, server.id));
 	const services: Parameters<typeof sumLimits>[0] = [];
 	for (const app of rows) {
 		if (app.id === options.excludeAppId) continue;

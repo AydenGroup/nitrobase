@@ -24,6 +24,9 @@ const REVIEWED: Record<string, string> = {
 	// must never be offered for wiping.
 	"src/features/servers/orphans.server.ts#select({ folder: apps.folder })":
 		"a copy is not an orphan",
+	// Server limit totals: a running copy uses real memory and CPU.
+	"src/features/apps/resources.server.ts#.where(eq(apps.serverId, server.id))":
+		"copies consume resources",
 	// Published port clash: copies publish none.
 	"src/features/apps/apps.server.ts#inputs: apps.inputs":
 		"copies publish nothing",
