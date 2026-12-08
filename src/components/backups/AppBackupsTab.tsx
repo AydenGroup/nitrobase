@@ -23,9 +23,11 @@ import {
 	backupsQueryOptions,
 	destinationsQueryOptions,
 } from "#/features/backups/backups.query.ts";
+import { serversQueryOptions } from "#/features/servers/servers.query.ts";
 import { LocalizedLink } from "#/libs/i18n.ts";
 import { formatDate, formatDuration } from "#/libs/intl.ts";
 import { BackupsTable } from "./BackupsTable";
+import { DrillsTable } from "./DrillsTable";
 import { PolicyEditor, type PolicyValues } from "./PolicyEditor";
 
 export const AppBackupsTab: React.FC<{ overview: AppOverview }> = ({
@@ -39,6 +41,8 @@ export const AppBackupsTab: React.FC<{ overview: AppOverview }> = ({
 	const destinations = useQuery(destinationsQueryOptions);
 	const policy = useQuery(appPolicyQueryOptions(app.id));
 	const summary = useQuery(appBackupSummaryQueryOptions(app.id));
+	const { data: servers = [] } = useQuery(serversQueryOptions);
+	const readyServers = servers.filter((server) => server.status === "ready");
 	const runs = useQuery({
 		...backupsQueryOptions({ appId: app.id }),
 		refetchInterval: (query) =>
@@ -151,6 +155,10 @@ export const AppBackupsTab: React.FC<{ overview: AppOverview }> = ({
 									policy={policy.data ?? null}
 									destinations={destinations.data}
 									manualRetention
+									drillServers={readyServers.map((server) => ({
+										value: server.id,
+										label: `${server.name} (${server.host})`,
+									}))}
 									saving={save.isPending}
 									error={save.fieldError()}
 									onChange={save.clearFieldError}
@@ -213,6 +221,24 @@ export const AppBackupsTab: React.FC<{ overview: AppOverview }> = ({
 					loading={runs.isLoading}
 					showApp={false}
 				/>
+			</SectionCard>
+			<SectionCard
+				title={i18n._("Restore drills")}
+				description={
+					policy.data?.drillNextRunAt
+						? i18n._("Next drill: {date}", {
+								date: formatDate(i18n.locale, policy.data.drillNextRunAt, {
+									dateStyle: "medium",
+									timeStyle: "short",
+								}),
+							})
+						: i18n._(
+								"Prove a backup restores: run a drill from a backup's menu, or schedule drills with the backup schedule.",
+							)
+				}
+				flush
+			>
+				<DrillsTable appId={app.id} />
 			</SectionCard>
 			<AppJobDrawer
 				job={jobs.job}

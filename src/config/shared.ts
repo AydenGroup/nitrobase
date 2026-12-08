@@ -55,6 +55,8 @@ export const MAX_DAYS = 3650;
 export const BACKUP_POLICY = {
 	/** Every day at 03:00 in the scheduler's time zone. */
 	defaultCron: "0 3 * * *",
+	/** Restore drills: weekly, Sunday 05:00 (after the nightly backup). */
+	defaultDrillCron: "0 5 * * 0",
 	defaultKeepLast: 7,
 	maxKeepLast: 1000,
 } as const;
