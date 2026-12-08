@@ -1,1 +1,6 @@
-[{ "code": "en", "source": true }, { "code": "vi" }]
+[
+	{ "code": "en", "source": true },
+	{ "code": "vi" },
+	{ "code": "de" },
+	{ "code": "fr" }
+]
