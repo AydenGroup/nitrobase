@@ -3,10 +3,10 @@ import type {
 	DrillCheckKind,
 	DrillFacts,
 } from "#/config/backup-drill.ts";
-import { shellQuote as q } from "#/server/services/executor.ts";
 import { TemplateError } from "#/server/services/templates/naming.ts";
 import { coded } from "#/utils/error.ts";
 import { type BackupManifest, toolsCommand } from "./archive";
+import { spaceNeed } from "./disk-space";
 
 /**
  * Restore drill helpers (pure): how a drill compares what it restored with
@@ -124,38 +124,7 @@ export function fileCheck(
 }
 
 // ---------------------------------------------------------------------------
-// Disk space
-
-/**
- * Free space (KiB) of the filesystems holding `paths` on the server, one
- * line per path (`df -P`'s 4th column). A missing path is measured at its
- * nearest existing parent (the staging root may not exist yet).
- */
-export function freeSpaceCommand(paths: string[]): string {
-	return [
-		`for p in ${paths.map(q).join(" ")}; do`,
-		'  while [ ! -e "$p" ] && [ "$p" != / ]; do p=$(dirname -- "$p"); done',
-		`  df -Pk -- "$p" | awk 'NR == 2 { print $4 }' || exit 1`,
-		"done",
-	].join("\n");
-}
-
-/** Docker's data root on the server (volumes live there). */
-export const DOCKER_ROOT_COMMAND =
-	"docker info --format '{{.DockerRootDir}}' 2>/dev/null || echo /var/lib/docker";
-
-/** The smallest free space reported, in bytes. */
-export function parseFreeSpace(output: string): number {
-	const values = output
-		.split("\n")
-		.map((line) => line.trim())
-		.filter(Boolean)
-		.map((line) => (/^\d+$/.test(line) ? Number(line) * 1024 : Number.NaN));
-	if (values.length === 0 || values.some(Number.isNaN)) {
-		throw new TemplateError("DRILL_STATS_UNREADABLE");
-	}
-	return Math.min(...values);
-}
+// Disk space (free space: `disk-space.ts`)
 
 /** Bytes the restored data takes besides the archive: data members. */
 export function restoredBytes(
@@ -177,7 +146,11 @@ export function estimatedNeed(input: {
 	factor: number;
 	headroomBytes: number;
 }): number {
-	return Math.ceil(input.archiveBytes * input.factor) + input.headroomBytes;
+	return spaceNeed({
+		dataBytes: input.archiveBytes,
+		factor: input.factor,
+		headroomBytes: input.headroomBytes,
+	});
 }
 
 /** The database check of a strategy without row-level inspection. */

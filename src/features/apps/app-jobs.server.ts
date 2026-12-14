@@ -263,10 +263,16 @@ export async function run(
 	ctx: JobContext,
 	command: string,
 	failure: CommandFailure,
-	options: { quiet?: boolean; timeoutMs?: number } = {},
+	options: {
+		quiet?: boolean;
+		timeoutMs?: number;
+		/** Written to the command's stdin (e.g. a key: never in argv or logs). */
+		input?: string;
+	} = {},
 ): Promise<string> {
 	const result = await executor.exec(command, {
 		timeoutMs: options.timeoutMs,
+		...(options.input !== undefined ? { input: options.input } : {}),
 		signal: ctx.signal,
 		onStdout: options.quiet ? undefined : (chunk) => ctx.log(chunk),
 		onStderr: options.quiet ? undefined : (chunk) => ctx.log(chunk),

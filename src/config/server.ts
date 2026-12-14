@@ -581,13 +581,40 @@ const ConfigSchema = z.object({
 	BACKUP_TOOLS_IMAGE: z
 		.string()
 		.regex(/^[a-z0-9][a-z0-9._/-]*:[\w.-]+$/)
-		.default("nitrobase-backup-tools:2"),
+		.default("nitrobase-backup-tools:3"),
 	/** Root of the `local` destination driver on the server. */
 	BACKUP_LOCAL_ROOT: z
 		.string()
 		.regex(/^\/[a-z0-9/_-]+[a-z0-9]$/, "must be an absolute path")
 		.default("/var/backups/nitrobase"),
 	BACKUP_ZSTD_LEVEL: z.coerce.number().int().min(1).max(19).default(6),
+	/**
+	 * Encrypt new app backup archives with the instance backup key
+	 * (openssl-compatible, see server/services/backup/encryption.ts).
+	 * Existing archives are read as they were stored either way.
+	 */
+	BACKUP_ENCRYPTION: z
+		.enum(["true", "false"])
+		.default("true")
+		.transform((value) => value === "true"),
+	/**
+	 * Free space a backup needs on the staging filesystem before anything
+	 * stops, as a multiple of the data it copies (members are written
+	 * uncompressed, then packed): the previous backup's member sizes, else
+	 * measured (`du`). Checked again before packing with the real sizes.
+	 */
+	BACKUP_SPACE_FACTOR: z.coerce.number().min(1).max(100).default(2.2),
+	/** Free space left over after a backup's needs, in MiB. */
+	BACKUP_HEADROOM_MB: int(1024),
+	/** Successful backups of an app a new one's member sizes are compared with. */
+	BACKUP_SIZE_HISTORY: int(5),
+	/**
+	 * A member (dump, volume, folder) smaller than this share of its median
+	 * size over the last BACKUP_SIZE_HISTORY backups is reported.
+	 */
+	BACKUP_SHRINK_RATIO: z.coerce.number().min(0).max(1).default(0.5),
+	/** Drops smaller than this (MiB) are never reported (tiny members). */
+	BACKUP_SHRINK_FLOOR_MB: z.coerce.number().min(0).default(1),
 	/** Upper bound for one backup or restore job. */
 	BACKUP_JOB_TIMEOUT_MS: int(6 * 60 * 60_000),
 	/** Run a scheduled backup missed while Nitrobase was down, at boot. */

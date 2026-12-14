@@ -177,7 +177,7 @@ export interface PolicyDTO {
 
 export type BackupDTO = Omit<
 	BackupRow,
-	"userId" | "teamId" | "customSpecEncrypted"
+	"userId" | "teamId" | "customSpecEncrypted" | "members"
 > & {
 	destinationName: string | null;
 	/** Newest restore drill of this backup (none: never drilled). */

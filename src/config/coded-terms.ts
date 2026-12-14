@@ -1,4 +1,5 @@
 import type { MessageDescriptor } from "@lingui/core";
+import { backupMemberKindLabels } from "#/config/backup-members.ts";
 import { sqlRiskLabels } from "#/config/sql-risks.ts";
 
 /**
@@ -8,6 +9,7 @@ import { sqlRiskLabels } from "#/config/sql-risks.ts";
  */
 export const codedTerms = {
 	sql_risk: sqlRiskLabels,
+	backup_member: backupMemberKindLabels,
 } satisfies Record<string, Record<string, MessageDescriptor>>;
 
 export type CodedTermSet = keyof typeof codedTerms;

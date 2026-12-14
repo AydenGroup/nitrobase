@@ -15,6 +15,13 @@
       "when": 1796755855788,
       "tag": "0001_restore_drills",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797248300176,
+      "tag": "0002_backup_hardening",
+      "breakpoints": true
     }
   ]
 }

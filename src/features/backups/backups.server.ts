@@ -56,6 +56,10 @@ import {
 import { composeDependsOn } from "#/server/services/apps/dependents.ts";
 import { audit } from "#/server/services/audit.ts";
 import {
+	detectSizeAnomalies,
+	memberSizes,
+} from "#/server/services/backup/anomaly.ts";
+import {
 	archiveSourceCommand,
 	buildManifest,
 	COMPOSE_FILE,
@@ -71,6 +75,19 @@ import {
 	parseSizes,
 	sizesCommand,
 } from "#/server/services/backup/archive.ts";
+import {
+	membersBytes,
+	parseSourcesSize,
+	sourcesSizeCommand,
+	spaceNeed,
+} from "#/server/services/backup/disk-space.ts";
+import {
+	type ArchiveEncryptionId,
+	archiveExtension,
+	archiveFileName,
+	CURRENT_ARCHIVE_ENCRYPTION,
+	keyInput,
+} from "#/server/services/backup/encryption.ts";
 import { rcloneFailure } from "#/server/services/backup/rclone.ts";
 import { selectExpired } from "#/server/services/backup/retention.ts";
 import {
@@ -83,7 +100,10 @@ import { type Executor, shellQuote } from "#/server/services/executor.ts";
 import { assertServerOwned } from "#/server/services/server-setup.ts";
 import { encrypt } from "#/utils/crypto.ts";
 import { AppError } from "#/utils/error.ts";
+import { recentBackupMembers } from "./backup-history.server";
+import { getOrCreateBackupKey } from "./backup-key.server";
 import { getDestinationRow, pickServer } from "./destinations.server";
+import { assertFreeSpace } from "./disk-space.server";
 import { newWorkDir, openRclone, type RcloneSession } from "./rclone.server";
 import type { BackupDTO, BackupRow, DestinationRow } from "./schema";
 
@@ -159,9 +179,14 @@ export async function resolvedComposeModel(
 	return JSON.parse(output);
 }
 
-function backupKey(app: Pick<AppRow, "folder">, id: string, at: Date) {
+function backupKey(
+	app: Pick<AppRow, "folder">,
+	id: string,
+	at: Date,
+	encryption: ArchiveEncryptionId | null,
+) {
 	const stamp = at.toISOString().replace(/[-:]/g, "").replace(/\..*$/, "Z");
-	return `${app.folder}/${stamp}-${id.slice(0, 8)}.tar.zst`;
+	return `${app.folder}/${stamp}-${id.slice(0, 8)}${archiveExtension(encryption)}`;
 }
 
 export function toolsImage() {
@@ -246,10 +271,11 @@ export async function performAppBackup(
 		const work = session.workDir;
 		const redact = session.redact;
 		const log = redactingContext(ctx, redact);
-		const exec = (command: string, failure: CommandFailure) =>
+		const exec = (command: string, failure: CommandFailure, input?: string) =>
 			run(executor, log, command, failure, {
 				quiet: true,
 				timeoutMs: config.BACKUP_JOB_TIMEOUT_MS,
+				input,
 			});
 		const tools = toolsImage();
 
@@ -271,6 +297,55 @@ export async function performAppBackup(
 		);
 		const model = await resolvedComposeModel(executor, app, ctx);
 		const volumeNames = composeVolumeNames(model);
+
+		// Disk space, before any hook or stop: members are written
+		// uncompressed on this server, then packed (peak ≈ twice the data).
+		// Sized from the previous backup's members, else measured.
+		const headroom = config.BACKUP_HEADROOM_MB * 1024 * 1024;
+		const checkSpace = (needed: number) =>
+			assertFreeSpace({
+				read: (command) => exec(command, "DISK_SPACE_READ_FAILED"),
+				log,
+				paths: [work],
+				needed,
+				refusal: "BACKUP_DISK_SPACE",
+				event: "backup.disk_space",
+			});
+		const [previous] = await recentBackupMembers(app.id, 1);
+		let dataBytes = membersBytes(previous);
+		if (!previous) {
+			// Read-only: `du` of the app paths and volumes it copies, and
+			// of the database's own data as an upper bound of its dump.
+			const withDump = !!(strategy && databaseService);
+			const paths = [...plan.paths, ...(withDump ? plan.reset : [])].map(
+				(item) => `${location.appRoot}/${item}`,
+			);
+			if (paths.length) {
+				await exec(
+					bindSourcesCheckScript(location, paths),
+					"BACKUP_UNSAFE_PATH",
+				);
+			}
+			dataBytes = parseSourcesSize(
+				await exec(
+					sourcesSizeCommand(tools.image, {
+						paths,
+						volumes: [
+							...plan.volumes,
+							...(withDump ? plan.reset_volumes : []),
+						].flatMap((volume) => volumeNames[volume] ?? []),
+					}),
+					"BACKUP_SPACE_MEASURE_FAILED",
+				),
+			);
+		}
+		await checkSpace(
+			spaceNeed({
+				dataBytes,
+				factor: config.BACKUP_SPACE_FACTOR,
+				headroomBytes: headroom,
+			}),
+		);
 
 		for (const hook of plan.hooks.filter((item) => item.when === "pre")) {
 			log.event("backup.pre_hook", { service: hook.service });
@@ -461,21 +536,34 @@ export async function performAppBackup(
 			"0600",
 		);
 
-		log.event("backup.compressing");
+		// Packing writes the archive beside the members: at most their size.
+		await checkSpace(membersBytes(archiveManifest.members) + headroom);
+
+		const backupKeyInfo = config.BACKUP_ENCRYPTION
+			? await getOrCreateBackupKey()
+			: null;
+		const encryption = backupKeyInfo ? CURRENT_ARCHIVE_ENCRYPTION : null;
+		if (backupKeyInfo) {
+			log.event("backup.encrypting", { keyId: backupKeyInfo.id });
+		} else {
+			log.event("backup.compressing");
+		}
 		await exec(
-			packCommand(tools.image, work, config.BACKUP_ZSTD_LEVEL),
+			packCommand(tools.image, work, config.BACKUP_ZSTD_LEVEL, encryption),
 			"BACKUP_PACK_FAILED",
+			backupKeyInfo ? keyInput(backupKeyInfo.key) : undefined,
 		);
+		const archiveFile = archiveFileName(encryption);
 		const digest = parseFileDigest(
 			await exec(
-				fileDigestCommand(`${work}/archive.tar.zst`),
+				fileDigestCommand(`${work}/${archiveFile}`),
 				"ARCHIVE_READ_FAILED",
 			),
 		);
-		const key = backupKey(app, row.id, startedAt);
+		const key = backupKey(app, row.id, startedAt, encryption);
 		log.event("backup.uploading", { size: { $bytes: digest.size } });
 		const upload = await session.run(
-			["copyto", "/work/archive.tar.zst", session.remotePath(key)],
+			["copyto", `/work/${archiveFile}`, session.remotePath(key)],
 			{
 				workReadOnly: true,
 				signal: ctx.signal,
@@ -492,6 +580,9 @@ export async function performAppBackup(
 				path: key,
 				sizeBytes: digest.size,
 				checksum: digest.sha256,
+				encryption,
+				keyId: backupKeyInfo?.id ?? null,
+				members: memberSizes(archiveManifest),
 				durationMs: Date.now() - startedAt.getTime(),
 				finishedAt: new Date(),
 			})
@@ -500,6 +591,9 @@ export async function performAppBackup(
 		log.event("backup.stored", {
 			key,
 			sha256: digest.sha256.slice(0, 16),
+		});
+		await reportSizeAnomalies(done, input.actor, log, ctx).catch(() => {
+			// Best effort: the backup is stored and recorded already.
 		});
 		// Moving: the services stay stopped now that the copy is safe.
 		if (input.keepStopped) stopped.length = 0;
@@ -546,6 +640,50 @@ export async function performAppBackup(
 		if (session) await ctx.setWorkDir?.(null);
 		executor.close();
 	}
+}
+
+/**
+ * Compare a new backup's member sizes with the app's previous successful
+ * backups: a member much smaller than usual, or gone, is stored as a
+ * warning on the row (the backup stays successful) and notified.
+ */
+async function reportSizeAnomalies(
+	backup: BackupRow,
+	actor: Actor,
+	log: JobLogger,
+	ctx: JobContext,
+): Promise<void> {
+	const config = getConfig();
+	if (!backup.appId || !backup.members) return;
+	const history = await recentBackupMembers(
+		backup.appId,
+		config.BACKUP_SIZE_HISTORY,
+		backup.id,
+	);
+	const warnings = detectSizeAnomalies(backup.members, history, {
+		shrinkRatio: config.BACKUP_SHRINK_RATIO,
+		floorBytes: config.BACKUP_SHRINK_FLOOR_MB * 1024 * 1024,
+	});
+	if (warnings.length === 0) return;
+	await db.update(backups).set({ warnings }).where(eq(backups.id, backup.id));
+	backup.warnings = warnings;
+	for (const warning of warnings) {
+		log.event("job.warning", { warning: { $error: warning } });
+	}
+	await ctx.addWarnings?.(warnings.length);
+	emitEvent({
+		id: "backup.size_anomaly",
+		teamId: backup.teamId,
+		userId: actor.userId,
+		subject: backup.id,
+		serverId: backup.serverId ?? undefined,
+		appId: backup.appId,
+		params: {
+			date: { $date: backup.createdAt.toISOString() },
+			warning: { $error: warnings[0] },
+			count: warnings.length,
+		},
+	});
 }
 
 /** The app's policy when it also prunes manual backups on `destinationId`. */
@@ -647,6 +785,9 @@ const backupColumns = {
 	path: backups.path,
 	sizeBytes: backups.sizeBytes,
 	checksum: backups.checksum,
+	encryption: backups.encryption,
+	keyId: backups.keyId,
+	warnings: backups.warnings,
 	durationMs: backups.durationMs,
 	error: backups.error,
 	errorCode: backups.errorCode,

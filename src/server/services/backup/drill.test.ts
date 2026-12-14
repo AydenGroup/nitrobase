@@ -5,10 +5,8 @@ import {
 	drillStatus,
 	estimatedNeed,
 	fileCheck,
-	freeSpaceCommand,
 	memberStatsCommand,
 	parseFileStats,
-	parseFreeSpace,
 	restoredBytes,
 	targetStatsCommand,
 } from "./drill";
@@ -108,18 +106,6 @@ describe("file checks", () => {
 });
 
 describe("disk space", () => {
-	it("measures each path (or its nearest parent) and keeps the smallest", () => {
-		const command = freeSpaceCommand([
-			"/opt/nitrobase/backup-work",
-			"/var/lib/docker",
-		]);
-		expect(command).toContain("'/opt/nitrobase/backup-work' '/var/lib/docker'");
-		expect(command).toContain("df -Pk");
-		expect(parseFreeSpace("2048\n1024\n")).toBe(1024 * 1024);
-		expect(() => parseFreeSpace("")).toThrow();
-		expect(() => parseFreeSpace("df: error")).toThrow();
-	});
-
 	it("estimates before the archive is known, sums data members after", () => {
 		expect(
 			estimatedNeed({ archiveBytes: 1000, factor: 4, headroomBytes: 10 }),
