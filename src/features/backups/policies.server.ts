@@ -44,6 +44,7 @@ export { registerDrillSweep } from "./drill.server";
 import { appPolicy, startAppBackup } from "./jobs.server";
 import {
 	listWorkDirs,
+	remoteIdentity,
 	removeWorkDirs,
 	sweepStaleWorkDirs,
 	type WorkDirView,
@@ -121,8 +122,14 @@ async function resolveSecondary(
 	if (secondary === input.destinationId) {
 		throw new AppError("BACKUP_SECONDARY_SAME");
 	}
-	if (secondary !== existing?.secondaryDestinationId) {
-		await getDestinationRow(actor, secondary);
+	const secondaryRow = await getDestinationRow(actor, secondary);
+	const primaryRow = await getDestinationRow(actor, input.destinationId);
+	// Two rows reaching the same bucket/prefix (or server folder) are one
+	// copy, not two.
+	if (remoteIdentity(secondaryRow) === remoteIdentity(primaryRow)) {
+		throw new AppError("BACKUP_SECONDARY_SAME_REMOTE", {
+			destination: secondaryRow.name,
+		});
 	}
 	return secondary;
 }

@@ -57,6 +57,24 @@ function destinationConfig(destination: DestinationRow) {
 	return { driver, config, secrets };
 }
 
+/**
+ * Where a destination stores objects, normalised: two destination rows
+ * with the same identity are the same place (driver kind, endpoint or
+ * server folder, bucket and prefix). No secrets in it.
+ */
+export function remoteIdentity(destination: DestinationRow): string {
+	const { driver, config } = destinationConfig(destination);
+	const remote = driver.toRclone(config as never, {
+		localRoot: getConfig().BACKUP_LOCAL_ROOT,
+	});
+	const base = remote.base.replace(/\/+$/, "").replace(/\/{2,}/g, "/");
+	if (driver.capabilities.onServer) return `server|${base}`;
+	const endpoint = (remote.section.endpoint ?? remote.section.type ?? "")
+		.toLowerCase()
+		.replace(/\/+$/, "");
+	return `${remote.section.type}|${endpoint}|${base}`;
+}
+
 /** A fresh staging folder name under the managed backup work root. */
 export function newWorkDir(prefix: string): string {
 	return `${hostPaths().backupWork}/${prefix}-${randomBytes(6).toString("hex")}`;
