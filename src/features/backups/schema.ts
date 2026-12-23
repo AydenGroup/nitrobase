@@ -206,3 +206,16 @@ export interface AppBackupSummary {
 	/** Median duration of recent successful backups (an upper bound of the stop). */
 	estimatedSeconds: number | null;
 }
+
+/** Recovery kit: the instance backup key and stock decrypt commands. */
+export interface RecoveryKit {
+	key: string;
+	keyId: string;
+	createdAt: string;
+	/** Scheme id (`backups.encryption`). */
+	scheme: string;
+	cipher: string;
+	digest: string;
+	iterations: number;
+	commands: { setKey: string; decrypt: string; list: string; extract: string };
+}

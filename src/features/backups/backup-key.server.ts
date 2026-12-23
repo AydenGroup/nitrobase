@@ -16,6 +16,7 @@ import {
 } from "#/server/services/backup/encryption.ts";
 import { decrypt, encrypt } from "#/utils/crypto.ts";
 import { AppError, internalError } from "#/utils/error.ts";
+import type { RecoveryKit } from "./schema";
 
 /**
  * The instance backup key: 256 random bits generated once (first
@@ -103,17 +104,6 @@ export async function backupKeyFor(backup: {
 		throw new AppError("BACKUP_KEY_UNKNOWN", { keyId: backup.keyId ?? "" });
 	}
 	return { scheme: backup.encryption, key: current.key };
-}
-
-export interface RecoveryKit {
-	key: string;
-	keyId: string;
-	createdAt: string;
-	scheme: ArchiveEncryptionId;
-	cipher: string;
-	digest: string;
-	iterations: number;
-	commands: ReturnType<typeof recoveryCommands>;
 }
 
 /**

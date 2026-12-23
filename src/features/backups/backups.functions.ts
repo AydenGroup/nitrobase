@@ -3,6 +3,7 @@ import { z } from "zod";
 import { requirePermission } from "#/features/auth/permissionMiddleware";
 import { schedulerClock } from "#/libs/cron.ts";
 import { i18nMiddleware } from "#/libs/i18n.ts";
+import { backupKeyStatus, revealRecoveryKit } from "./backup-key.server";
 import { deleteBackup, listBackups } from "./backups.server";
 import {
 	createDestination,
@@ -181,6 +182,17 @@ export const saveAppPolicyFn = createServerFn({ method: "POST" })
 	.validator((data: unknown) => PolicyInputSchema.parse(data))
 	.middleware([requirePermission("backup.policy.manage")])
 	.handler(async ({ context, data }) => saveAppPolicy(context.actor, data));
+
+// Archive encryption: the instance backup key (instance admins only)
+
+export const getBackupKeyStatusFn = createServerFn({ method: "GET" })
+	.middleware([requirePermission("instance.manage")])
+	.handler(async ({ context }) => backupKeyStatus(context.actor));
+
+/** Reveal the key and the decrypt commands (POST: audited, never cached). */
+export const revealRecoveryKitFn = createServerFn({ method: "POST" })
+	.middleware([requirePermission("instance.manage")])
+	.handler(async ({ context }) => revealRecoveryKit(context.actor));
 
 // Nitrobase self-backup
 

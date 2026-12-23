@@ -4,6 +4,7 @@ import { STALE_MS } from "#/config/polling.ts";
 import {
 	getAppBackupSummaryFn,
 	getAppPolicyFn,
+	getBackupKeyStatusFn,
 	getDrillFn,
 	getPanelPolicyFn,
 	getSchedulerClockFn,
@@ -42,6 +43,12 @@ export const appPolicyQueryOptions = (appId: string) =>
 export const panelPolicyQueryOptions = queryOptions({
 	queryKey: ["backup-panel-policy"],
 	queryFn: async () => await getPanelPolicyFn(),
+	staleTime: STALE_MS.default,
+});
+
+export const backupKeyStatusQueryOptions = queryOptions({
+	queryKey: ["backup-key-status"],
+	queryFn: async () => await getBackupKeyStatusFn(),
 	staleTime: STALE_MS.default,
 });
 

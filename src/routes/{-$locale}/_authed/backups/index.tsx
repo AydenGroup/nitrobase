@@ -5,6 +5,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 import { BackupsTable } from "#/components/backups/BackupsTable";
 import { PanelBackupCard } from "#/components/backups/PanelBackupCard";
+import { RecoveryKitCard } from "#/components/backups/RecoveryKitCard";
 import { useCan } from "#/components/teams/useCan";
 import { PageHeader } from "#/components/ui/PageHeader";
 import { SectionCard } from "#/components/ui/SectionCard";
@@ -105,6 +106,7 @@ function Backups() {
 					loading={backups.isLoading}
 				/>
 			</SectionCard>
+			{can("instance.manage") && <RecoveryKitCard />}
 			{can("instance.manage") && <PanelBackupCard />}
 		</Stack>
 	);

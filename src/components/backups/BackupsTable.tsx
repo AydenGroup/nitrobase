@@ -11,7 +11,7 @@ import {
 } from "@mantine/core";
 import { modals } from "@mantine/modals";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, MoreHorizontal } from "lucide-react";
+import { Download, Lock, MoreHorizontal, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { AppJobDrawer } from "#/components/apps/AppJobDrawer";
 import { useCan } from "#/components/teams/useCan";
@@ -33,7 +33,7 @@ import {
 } from "#/features/backups/backups.functions.ts";
 import { destinationsQueryOptions } from "#/features/backups/backups.query.ts";
 import type { BackupDTO } from "#/features/backups/schema.ts";
-import { errorInfo } from "#/libs/coded.ts";
+import { errorInfo, errorText } from "#/libs/coded.ts";
 import { LocalizedLink } from "#/libs/i18n.ts";
 import { formatBytes, formatDate, formatDuration } from "#/libs/intl.ts";
 import { toneColors } from "#/theme/tokens.ts";
@@ -149,6 +149,44 @@ export const BackupsTable: React.FC<{
 							{APP_NAME}
 						</Badge>
 					)}
+					{row.encryption && (
+						<Tooltip
+							multiline
+							w={320}
+							label={i18n._(
+								"Encrypted with the instance backup key {keyId}. Restore, verify and drills decrypt it on the server; a downloaded archive needs the recovery kit (Backups, instance admins).",
+								{ keyId: row.keyId ?? "" },
+							)}
+						>
+							<Badge
+								size="xs"
+								variant="light"
+								color="gray"
+								leftSection={<Lock size={10} />}
+							>
+								{i18n._("encrypted")}
+							</Badge>
+						</Tooltip>
+					)}
+					{row.warnings && row.warnings.length > 0 && (
+						<Tooltip
+							multiline
+							w={360}
+							label={row.warnings
+								.map((warning) => errorText(i18n, warning))
+								.join("\n")}
+							style={{ whiteSpace: "pre-line" }}
+						>
+							<Badge
+								size="xs"
+								variant="light"
+								color="yellow"
+								leftSection={<TriangleAlert size={10} />}
+							>
+								{i18n._("smaller than usual")}
+							</Badge>
+						</Tooltip>
+					)}
 					{row.verifiedAt && row.status === "success" && (
 						<Tooltip
 							label={i18n._(
@@ -248,7 +286,17 @@ export const BackupsTable: React.FC<{
 			render: (row) => (
 				<Group gap={4} justify="flex-end" wrap="nowrap">
 					{row.status === "success" && can("backup.download", row) && (
-						<Tooltip label={i18n._("Download")}>
+						<Tooltip
+							multiline
+							w={row.encryption ? 300 : undefined}
+							label={
+								row.encryption
+									? i18n._(
+											"Download (encrypted: decrypt it with the recovery kit's commands)",
+										)
+									: i18n._("Download")
+							}
+						>
 							<ActionIcon
 								component="a"
 								href={`/api/backups/${row.id}/download`}
