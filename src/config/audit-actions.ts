@@ -237,6 +237,10 @@ export const auditActions = {
 	),
 	"backup.destination.create": a("backups", msg({ id: "Destination added" })),
 	"backup.destination.update": a("backups", msg({ id: "Destination updated" })),
+	"backup.destination.append_only": a(
+		"backups",
+		msg({ id: "Destination append-only setting changed" }),
+	),
 	"backup.destination.delete": a("backups", msg({ id: "Destination deleted" })),
 	"backup.destination.test": a("backups", msg({ id: "Destination tested" })),
 	"backup.key.reveal": a(

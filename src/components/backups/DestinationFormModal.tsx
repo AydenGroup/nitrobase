@@ -9,6 +9,7 @@ import {
 	Text,
 	TextInput,
 } from "@mantine/core";
+import { modals } from "@mantine/modals";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import {
@@ -80,7 +81,30 @@ export const DestinationFormModal: React.FC<{
 	});
 
 	const submit = () => {
-		if (issues.check(driver?.schema, config, !!destination)) save.mutate();
+		if (!issues.check(driver?.schema, config, !!destination)) return;
+		// Turning append-only off lets retention delete here again.
+		if (destination?.appendOnly && !appendOnly) {
+			modals.openConfirmModal({
+				title: i18n._("Turn append-only off?"),
+				centered: true,
+				children: (
+					<Text size="sm">
+						{i18n._(
+							"Retention will delete archives on {destination} again, including the backups it only marked expired so far (when no rule keeps them). The change is recorded in the audit log.",
+							{ destination: destination.name },
+						)}
+					</Text>
+				),
+				labels: {
+					confirm: i18n._("Turn append-only off"),
+					cancel: i18n._("Cancel"),
+				},
+				confirmProps: { color: "red" },
+				onConfirm: () => save.mutate(),
+			});
+			return;
+		}
+		save.mutate();
 	};
 
 	const setField = (field: string, value: unknown) => {

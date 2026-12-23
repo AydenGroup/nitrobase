@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { and, count, eq, or } from "drizzle-orm";
+import { and, count, eq, isNotNull, or } from "drizzle-orm";
 import { getDestinationDriver, secretFields } from "#/config/backup-drivers.ts";
 import { hiddenFileName } from "#/config/identifiers.ts";
 import { describeSchemaError } from "#/config/schema-fields.ts";
@@ -194,11 +194,27 @@ export async function updateDestination(
 		action: "backup.destination.update",
 		targetType: "backup_destination",
 		targetId: row.id,
-		...(input.appendOnly !== undefined &&
-			input.appendOnly !== row.appendOnly && {
-				meta: { appendOnly: input.appendOnly },
-			}),
 	});
+	if (input.appendOnly !== undefined && input.appendOnly !== row.appendOnly) {
+		if (!input.appendOnly) {
+			// Retention may delete here again: backups it only marked expired
+			// while the destination was append-only are judged again (an
+			// archive the bucket already pruned counts as deleted).
+			await db
+				.update(backups)
+				.set({ expiredAt: null })
+				.where(
+					and(eq(backups.destinationId, row.id), isNotNull(backups.expiredAt)),
+				);
+		}
+		audit({
+			actor,
+			action: "backup.destination.append_only",
+			targetType: "backup_destination",
+			targetId: row.id,
+			meta: { appendOnly: input.appendOnly },
+		});
+	}
 }
 
 export async function deleteDestination(
