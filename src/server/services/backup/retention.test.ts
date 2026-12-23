@@ -6,6 +6,7 @@ import {
 	monthBucket,
 	type RetentionCandidate,
 	type RetentionRule,
+	retentionByPolicy,
 	retentionReasons,
 	selectExpired,
 } from "./retention";
@@ -279,5 +280,65 @@ describe("GFS rules", () => {
 				),
 			),
 		).toEqual(["b"]);
+	});
+});
+
+describe("retentionByPolicy", () => {
+	const row = (
+		id: string,
+		destinationId: string,
+		daysAgo: number,
+		extra: Partial<Parameters<typeof retentionByPolicy>[0][number]> = {},
+	) => ({
+		...backup(id, daysAgo),
+		appId: "app-1",
+		policyId: "policy-1",
+		destinationId,
+		trigger: "schedule",
+		expiredAt: null,
+		...extra,
+	});
+	const policy = {
+		id: "policy-1",
+		appId: "app-1",
+		destinationId: "primary",
+		secondaryDestinationId: "secondary",
+		includeManual: false,
+		keepLast: 1,
+		keepDays: null,
+	};
+
+	it("judges the primary and the secondary destination separately", () => {
+		const rows = [
+			row("p1", "primary", 0),
+			row("c1", "secondary", 0, { copyOf: "p1" } as never),
+			row("p2", "primary", 1),
+			row("c2", "secondary", 1, { copyOf: "p2" } as never),
+			row("manual", "primary", 0.5, { trigger: "manual", policyId: null }),
+			row("expired", "secondary", 5, { expiredAt: new Date(now) }),
+			row("elsewhere", "other", 3),
+		];
+		const reasons = retentionByPolicy(rows, [policy], now);
+		expect(Object.fromEntries(reasons)).toEqual({
+			p1: ["newest", "last"],
+			p2: [],
+			c1: ["newest", "last"],
+			c2: [],
+		});
+		// Manual backups count only when the policy includes them.
+		const withManual = retentionByPolicy(
+			rows,
+			[{ ...policy, includeManual: true }],
+			now,
+		);
+		expect(withManual.get("manual")).toEqual([]);
+		expect(withManual.get("p1")).toEqual(["newest", "last"]);
+	});
+
+	it("a policy without rules judges nothing", () => {
+		const rows = [row("p1", "primary", 0)];
+		expect(
+			retentionByPolicy(rows, [{ ...policy, keepLast: null }], now).size,
+		).toBe(0);
 	});
 });
