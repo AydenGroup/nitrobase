@@ -136,7 +136,19 @@ describe("database strategies", () => {
 		expect(strategy.restoreCommand("x-db")).toContain(
 			"mongorestore --quiet --config",
 		);
-		expect(strategy.restoreCommand("x-db")).toContain("--archive --drop");
+		// Two passes: data and indexes, then users and roles (a one-pass
+		// --drop of the users logs mongorestore out before the indexes).
+		const restore = strategy.restoreCommand("x-db");
+		expect(restore).not.toMatch(/--password/);
+		const passes = restore.split("mongorestore ").slice(1);
+		expect(passes).toHaveLength(2);
+		expect(passes[0]).toContain(
+			"--drop --nsExclude=admin.system.users --nsExclude=admin.system.roles",
+		);
+		expect(passes[1]).toContain(
+			"--drop --nsInclude=admin.system.users --nsInclude=admin.system.roles --nsInclude=admin.system.version",
+		);
+		expect(restore).toContain('rm -f "$f" "$a"');
 		expect(() =>
 			buildDatabaseStrategy({
 				type: "mongodb",

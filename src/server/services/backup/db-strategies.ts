@@ -285,6 +285,12 @@ const redis = define({
  * included) as the root user, restored with `mongorestore --drop`. The
  * password goes into a 0600 temp config file inside the container
  * (`--config`), never onto a command line.
+ *
+ * The restore runs twice over the archive (kept in a 0600 temp file in the
+ * container): data and indexes first, then users and roles. In one pass
+ * mongorestore restores users before indexes, and `--drop` of the users
+ * drops the very user it is logged in as: every index after that (a TTL
+ * index, any secondary index) failed with "requires authentication".
  */
 const mongodb = define({
 	params: z.object({
@@ -292,15 +298,28 @@ const mongodb = define({
 		password_env: envName.default("MONGO_INITDB_ROOT_PASSWORD"),
 	}),
 	build: (params) => {
+		const passwordFile = [
+			"umask 077",
+			"f=$(mktemp) || exit 1",
+			// YAML double-quoted scalar: backslashes and quotes escaped.
+			`printf 'password: "%s"\\n' "$(printenv ${params.password_env} | sed 's/\\\\/\\\\\\\\/g; s/"/\\\\"/g')" > "$f"`,
+		];
+		const as = (tool: string, flags: string) =>
+			`${tool} --quiet --config "$f" --username "$(printenv ${params.user_env})" --authenticationDatabase admin ${flags}`;
 		const login = (tool: string, flags: string) =>
-			[
-				"umask 077",
-				"f=$(mktemp) || exit 1",
-				// YAML double-quoted scalar: backslashes and quotes escaped.
-				`printf 'password: "%s"\\n' "$(printenv ${params.password_env} | sed 's/\\\\/\\\\\\\\/g; s/"/\\\\"/g')" > "$f"`,
-				`${tool} --quiet --config "$f" --username "$(printenv ${params.user_env})" --authenticationDatabase admin ${flags}`,
-				's=$?; rm -f "$f"; exit $s',
-			].join("; ");
+			[...passwordFile, as(tool, flags), 's=$?; rm -f "$f"; exit $s'].join(
+				"; ",
+			);
+		const auth =
+			"--nsInclude=admin.system.users --nsInclude=admin.system.roles";
+		const restore = [
+			...passwordFile,
+			'a=$(mktemp) || { rm -f "$f"; exit 1; }',
+			'if cat > "$a"; then',
+			`${as("mongorestore", `--archive="$a" --drop --nsExclude=admin.system.users --nsExclude=admin.system.roles`)} && ${as("mongorestore", `--archive="$a" --drop ${auth} --nsInclude=admin.system.version`)}`,
+			"s=$?; else s=1; fi",
+			'rm -f "$f" "$a"; exit $s',
+		].join("\n");
 		const counts = (method: "estimated" | "exact") =>
 			mongoCountsScript({
 				userEnv: params.user_env,
@@ -327,7 +346,7 @@ const mongodb = define({
 			dumpCommand: (container) =>
 				`docker exec ${q(assertContainer(container))} sh -c ${q(login("mongodump", "--archive"))}`,
 			restoreCommand: (container) =>
-				`docker exec -i ${q(assertContainer(container))} sh -c ${q(login("mongorestore", "--archive --drop"))}`,
+				`docker exec -i ${q(assertContainer(container))} sh -c ${q(restore)}`,
 		};
 	},
 });
