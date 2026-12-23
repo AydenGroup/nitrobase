@@ -3,7 +3,7 @@ import { z } from "zod";
 import { BACKUP_TOOLS_PACKAGES, tarXattrArgs } from "#/config/backup-tools.ts";
 import { shellQuote as q } from "#/server/services/executor.ts";
 import { TemplateError } from "#/server/services/templates/naming.ts";
-import { internalError } from "#/utils/error.ts";
+import { AppError, commandError, internalError } from "#/utils/error.ts";
 import {
 	type ArchiveEncryptionId,
 	archiveFileName,
@@ -392,12 +392,33 @@ export function toolsCommand(
 	].join(" ");
 }
 
+/** Exit status of `opensslProbeCommand` when the image has no openssl. */
+export const OPENSSL_MISSING_EXIT = 3;
+
 /**
  * openssl in the tools image (encrypted archives): an image pinned to an
- * old or custom tag (BACKUP_TOOLS_IMAGE) may lack it.
+ * old or custom tag (BACKUP_TOOLS_IMAGE) may lack it. Exits
+ * OPENSSL_MISSING_EXIT when it does; any other failure (docker, the
+ * image) is a tools failure, not a missing openssl.
  */
 export function opensslProbeCommand(image: string): string {
-	return toolsCommand(image, [], "command -v openssl >/dev/null");
+	return toolsCommand(
+		image,
+		[],
+		`command -v openssl >/dev/null || exit ${OPENSSL_MISSING_EXIT}`,
+	);
+}
+
+/**
+ * How a failed `opensslProbeCommand` reads: no openssl in the image
+ * (BACKUP_TOOLS_NO_OPENSSL, set BACKUP_TOOLS_IMAGE to a current tag), or
+ * the tools container itself failed (BACKUP_TOOLS_FAILED, with its output).
+ */
+export function opensslProbeFailure(image: string) {
+	return (detail: string, exitCode: number): AppError =>
+		exitCode === OPENSSL_MISSING_EXIT
+			? new AppError("BACKUP_TOOLS_NO_OPENSSL", { image })
+			: commandError("BACKUP_TOOLS_FAILED", detail);
 }
 
 /** Member tar flags: numeric ids and the kept extended attributes. */

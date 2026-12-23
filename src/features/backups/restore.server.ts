@@ -73,6 +73,7 @@ import {
 	listArchiveCommand,
 	MANIFEST_FILE,
 	opensslProbeCommand,
+	opensslProbeFailure,
 	parseChecksums,
 	parseFileDigest,
 	parseTarListing,
@@ -211,7 +212,7 @@ export async function fetchArchive(
 	if (cipher) {
 		await exec(
 			opensslProbeCommand(tools.image),
-			() => new AppError("BACKUP_TOOLS_NO_OPENSSL", { image: tools.image }),
+			opensslProbeFailure(tools.image),
 		);
 	}
 	if (cipher && backup.keyId) {

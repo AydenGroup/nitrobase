@@ -70,6 +70,7 @@ import {
 	hookCommand,
 	MANIFEST_FILE,
 	opensslProbeCommand,
+	opensslProbeFailure,
 	packCommand,
 	parseChecksums,
 	parseFileDigest,
@@ -302,12 +303,16 @@ export async function performAppBackup(
 		// Encryption key, before any hook or stop: a key that cannot be read
 		// (or a tools image without openssl) must not cost the app downtime.
 		const backupKeyInfo = config.BACKUP_ENCRYPTION
-			? await ensureBackupKey()
+			? await ensureBackupKey().catch((error: unknown) => {
+					if (error instanceof AppError) throw error;
+					console.error("[backups] backup key unavailable", error);
+					throw new AppError("BACKUP_KEY_UNAVAILABLE");
+				})
 			: null;
 		if (backupKeyInfo) {
 			await exec(
 				opensslProbeCommand(tools.image),
-				() => new AppError("BACKUP_TOOLS_NO_OPENSSL", { image: tools.image }),
+				opensslProbeFailure(tools.image),
 			);
 		}
 
@@ -339,9 +344,8 @@ export async function performAppBackup(
 			// Read-only: `du` of the app paths and volumes it copies, and
 			// of the database's own data as an upper bound of its dump.
 			const withDump = !!(strategy && databaseService);
-			const paths = [...plan.paths, ...(withDump ? plan.reset : [])].map(
-				(item) => `${location.appRoot}/${item}`,
-			);
+			const relativePaths = [...plan.paths, ...(withDump ? plan.reset : [])];
+			const paths = relativePaths.map((item) => `${location.appRoot}/${item}`);
 			if (paths.length) {
 				await exec(
 					bindSourcesCheckScript(location, paths),
@@ -351,7 +355,8 @@ export async function performAppBackup(
 			const measured = parseSourcesSize(
 				await exec(
 					sourcesSizeCommand(tools.image, {
-						paths,
+						root: location.appRoot,
+						paths: relativePaths,
 						volumes: [
 							...plan.volumes,
 							...(withDump ? plan.reset_volumes : []),

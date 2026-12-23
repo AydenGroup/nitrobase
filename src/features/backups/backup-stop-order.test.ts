@@ -48,10 +48,10 @@ const state = vi.hoisted(() => ({
 	history: [] as { path: string; kind: string; size: number }[][],
 	/** When the last successful backup was made (default: now). */
 	lastAt: null as Date | null,
-	/** The backup key cannot be read or created. */
-	keyFails: false,
-	/** The tools image has no openssl. */
-	noOpenssl: false,
+	/** The backup key cannot be read ("db"), or the pointer dangles ("missing"). */
+	keyFails: null as null | "db" | "missing",
+	/** Exit status of the openssl probe (3: no openssl in the image). */
+	opensslExit: 0,
 	/** Members of the archive being built (`buildManifest`). */
 	members: [] as { path: string; kind: string; size: number }[],
 	/** Commands run, in order (disk checks included). */
@@ -139,7 +139,11 @@ vi.mock("./backup-history.server", () => ({
 }));
 vi.mock("./backup-key.server", () => ({
 	ensureBackupKey: async () => {
-		if (state.keyFails) throw new Error("settings table unreachable");
+		if (state.keyFails === "db") throw new Error("settings table unreachable");
+		if (state.keyFails === "missing") {
+			const { AppError } = await import("#/utils/error.ts");
+			throw new AppError("BACKUP_KEY_CURRENT_MISSING", { keyId: "gone" });
+		}
 		return {
 			key: "ab".repeat(32),
 			id: "key-id-1",
@@ -159,7 +163,7 @@ vi.mock("#/features/apps/app-jobs.server.ts", () => ({
 		},
 		_ctx: unknown,
 		command: string,
-		failure: string | ((detail: string) => Error),
+		failure: string | ((detail: string, exitCode: number) => Error),
 		options: { input?: string } = {},
 	) => {
 		const result = (await executor.exec(command, {
@@ -167,10 +171,11 @@ vi.mock("#/features/apps/app-jobs.server.ts", () => ({
 		})) as {
 			exitCode: number;
 			stdout: string;
+			stderr?: string;
 		};
 		if (result.exitCode !== 0) {
 			throw typeof failure === "function"
-				? failure("failed")
+				? failure(result.stderr || "failed", result.exitCode)
 				: new Error(failure);
 		}
 		return result.stdout;
@@ -245,7 +250,12 @@ vi.mock("#/server/services/apps/commands.ts", async (importOriginal) => ({
 		`COMPOSE start-services ${services.join(",")}`,
 }));
 
-vi.mock("#/server/services/backup/archive.ts", () => ({
+vi.mock("#/server/services/backup/archive.ts", async () => ({
+	opensslProbeFailure: (
+		await vi.importActual<typeof import("#/server/services/backup/archive.ts")>(
+			"#/server/services/backup/archive.ts",
+		)
+	).opensslProbeFailure,
 	archiveSourceCommand: (_image: string, source: string) => `ARCHIVE ${source}`,
 	buildManifest: () => ({ members: state.members }),
 	toolsCommand: (_image: string, _mounts: unknown, script: string) =>
@@ -307,7 +317,13 @@ const fakeExecutor = {
 		}
 		if (command.startsWith("PACK ")) return ok();
 		if (command === "OPENSSL?") {
-			return state.noOpenssl ? { stdout: "", stderr: "", exitCode: 1 } : ok();
+			return state.opensslExit
+				? {
+						stdout: "",
+						stderr: "docker: no such image",
+						exitCode: state.opensslExit,
+					}
+				: ok();
 		}
 		if (command === "CONFIG") {
 			const volumes = (state.backup as TemplateBackup).volumes;
@@ -457,8 +473,8 @@ beforeEach(() => {
 	state.duKb = 1024;
 	state.history = [];
 	state.lastAt = null;
-	state.keyFails = false;
-	state.noOpenssl = false;
+	state.keyFails = null;
+	state.opensslExit = 0;
 	state.members = [];
 	state.commands = [];
 	state.inputs = [];
@@ -952,6 +968,11 @@ describe("disk space before a backup (BACKUP_DISK_SPACE)", () => {
 		});
 		// The hooks and stops did run: the message must not say otherwise.
 		expect(state.steps).toContain("pre_hook");
+		expect(state.steps).toContain("stop:postgresql");
+		// ...and what the backup stopped was started again, before failing.
+		expect(state.steps.at(-1)).toBe(
+			"start:postgresql,mongodb,appwrite,appwrite-worker-builds",
+		);
 		expect(state.commands.some((command) => command.startsWith("PACK "))).toBe(
 			false,
 		);
@@ -962,17 +983,40 @@ describe("disk space before a backup (BACKUP_DISK_SPACE)", () => {
 
 describe("archive encryption (on by default)", () => {
 	it("a backup key failure stops nothing", async () => {
-		state.keyFails = true;
-		await expect(backup(appwrite)).rejects.toThrow();
+		state.keyFails = "db";
+		await expect(backup(appwrite)).rejects.toMatchObject({
+			code: "BACKUP_KEY_UNAVAILABLE",
+		});
 		expect(state.steps).toEqual([]);
 		expect(state.recorded.size).toBe(0);
 		expect(
 			state.commands.some((command) => command.startsWith("COMPOSE")),
 		).toBe(false);
+		// The row fails coded, without the raw cause.
+		const last = state.updates.at(-1);
+		expect(last).toMatchObject({
+			status: "failed",
+			errorCode: "BACKUP_KEY_UNAVAILABLE",
+		});
+		expect(JSON.stringify(state.updates)).not.toContain("settings table");
+		expect(state.emitted.map((event) => event.id)).toEqual(["backup.failed"]);
+	});
+
+	it("a dangling current-key pointer fails coded before anything stops", async () => {
+		state.keyFails = "missing";
+		await expect(backup(appwrite)).rejects.toMatchObject({
+			code: "BACKUP_KEY_CURRENT_MISSING",
+			params: { keyId: "gone" },
+		});
+		expect(state.steps).toEqual([]);
+		expect(state.updates.at(-1)).toMatchObject({
+			status: "failed",
+			errorCode: "BACKUP_KEY_CURRENT_MISSING",
+		});
 	});
 
 	it("a tools image without openssl fails coded before anything stops", async () => {
-		state.noOpenssl = true;
+		state.opensslExit = 3;
 		await expect(backup(appwrite)).rejects.toMatchObject({
 			code: "BACKUP_TOOLS_NO_OPENSSL",
 			params: { image: "tools" },
@@ -981,6 +1025,15 @@ describe("archive encryption (on by default)", () => {
 		expect(state.updates.at(-1)).toMatchObject({
 			errorCode: "BACKUP_TOOLS_NO_OPENSSL",
 		});
+	});
+
+	it("any other probe failure is a tools failure with its detail, still before any stop", async () => {
+		state.opensslExit = 125;
+		await expect(backup(appwrite)).rejects.toMatchObject({
+			code: "BACKUP_TOOLS_FAILED",
+			params: { detail: expect.stringContaining("no such image") },
+		});
+		expect(state.steps).toEqual([]);
 	});
 
 	it("packs encrypted with the key on stdin only and records scheme and key id", async () => {

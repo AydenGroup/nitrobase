@@ -48,34 +48,53 @@ export function parseFreeSpace(output: string): number {
 
 /**
  * Size (KiB) of the data a backup would copy, measured read-only before
- * anything stops: one line per app path and per named volume, each `du`
- * run as root in a throwaway tools container that mounts it read-only (no
- * network), so a folder the SSH user cannot read (a 0700 database data
- * dir) is counted in full. Any `du` failure fails the command (pipefail),
- * never an undercount. A missing path or volume counts as nothing and is
- * never created (`docker run -v` would create either).
+ * anything stops: one line per app path and per named volume. Every `du`
+ * and every existence test runs as root in a throwaway tools container
+ * (read-only mount, no network), so a folder the SSH user cannot read or
+ * even traverse (a 0700 database data dir) is counted in full rather than
+ * taken as missing; a path that cannot be examined fails the measurement
+ * (only "no such file" counts as missing). App paths are relative to the
+ * app root, which is mounted once at /app; they go to the script as
+ * arguments, never into its text. Any `du` failure fails the command (pipefail), never an
+ * undercount. A missing path or volume counts as nothing and is never
+ * created (`docker run -v` would create either: the app root and each
+ * volume are only mounted when they exist).
  */
 export function sourcesSizeCommand(
 	image: string,
-	sources: { paths: string[]; volumes: string[] },
+	sources: { root: string; paths: string[]; volumes: string[] },
 ): string {
-	const du = (source: string) =>
-		toolsCommand(
+	const lines: string[] = [];
+	if (sources.paths.length) {
+		const measure = toolsCommand(
 			image,
-			[{ source, target: "/src", readOnly: true }],
+			[{ source: sources.root, target: "/app", readOnly: true }],
+			[
+				"set -o pipefail",
+				'for p in "$@"; do',
+				// Missing counts 0; any other stat failure (permission) fails.
+				'  if err=$(stat -- "/app/$p" 2>&1 >/dev/null); then du -sk -- "/app/$p" | cut -f1 || exit 1;',
+				'  else case "$err" in *"No such file or directory"*) echo 0 ;; *) echo "$err" >&2; exit 1 ;; esac; fi',
+				"done",
+			].join("\n"),
+			sources.paths,
+		);
+		lines.push(
+			`if [ -d ${q(sources.root)} ]; then ${measure} || exit 1; else ${sources.paths.map(() => "echo 0").join("; ")}; fi`,
+		);
+	}
+	for (const volume of sources.volumes) {
+		const measure = toolsCommand(
+			image,
+			[{ source: volume, target: "/src", readOnly: true }],
 			"set -o pipefail; du -sk /src | cut -f1",
 		);
-	return [
-		...sources.paths.map(
-			(path) =>
-				`if [ -e ${q(path)} ]; then ${du(path)} || exit 1; else echo 0; fi`,
-		),
-		...sources.volumes.map(
-			(volume) =>
-				`if docker volume inspect -- ${q(volume)} >/dev/null 2>&1; then ${du(volume)} || exit 1; else echo 0; fi`,
-		),
-		"true",
-	].join("\n");
+		lines.push(
+			`if docker volume inspect -- ${q(volume)} >/dev/null 2>&1; then ${measure} || exit 1; else echo 0; fi`,
+		);
+	}
+	lines.push("true");
+	return lines.join("\n");
 }
 
 /** Total of `sourcesSizeCommand`'s lines, in bytes. */

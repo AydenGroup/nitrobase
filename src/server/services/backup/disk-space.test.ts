@@ -23,23 +23,32 @@ describe("free space", () => {
 });
 
 describe("backup space estimate", () => {
-	it("sizes app paths on the host and volumes read-only in the tools image", () => {
+	it("sizes app paths and volumes as root, read-only, in the tools image", () => {
 		const command = sourcesSizeCommand("tools:3", {
-			paths: ["/apps/demo/data dir"],
+			root: "/apps/demo",
+			paths: ["data dir", "db"],
 			volumes: ["demo_db"],
 		});
-		// Paths and volumes: du as root in the tools image, read-only, no
-		// network, a du failure is never masked; missing ones count 0 and
-		// are never created (docker run -v would create either).
+		// The existence test and du both run as root in the container (a
+		// 0700 folder is counted, not taken as missing); paths go as
+		// arguments; a du failure is never masked; a missing app root or
+		// volume counts 0 and is never created (docker run -v would).
+		expect(command).toContain("if [ -d '/apps/demo' ]; then docker run");
+		expect(command).toContain("-v '/apps/demo:/app:ro'");
 		expect(command).toContain(
-			"if [ -e '/apps/demo/data dir' ]; then docker run",
+			"sh 'data dir' 'db' || exit 1; else echo 0; echo 0; fi",
 		);
-		expect(command).toContain("-v '/apps/demo/data dir:/src:ro'");
+		expect(command).toContain('if err=$(stat -- "/app/$p"');
+		expect(command).toContain('*"No such file or directory"*) echo 0');
+		expect(command).not.toContain("[ -e '/apps/demo");
 		expect(command).toContain("docker volume inspect -- 'demo_db'");
 		expect(command).toContain("-v 'demo_db:/src:ro'");
 		expect(command).toContain("--network none");
+		expect(command).toContain("set -o pipefail");
 		expect(command).toContain("set -o pipefail; du -sk /src | cut -f1");
-		expect(command).not.toMatch(/du -sk -- /);
+		expect(
+			sourcesSizeCommand("t", { root: "/a", paths: [], volumes: [] }),
+		).toBe("true");
 		expect(parseSourcesSize("10\n0\n5\n")).toBe(15 * 1024);
 		expect(parseSourcesSize("")).toBe(0);
 		expect(() => parseSourcesSize("du: cannot read")).toThrow();

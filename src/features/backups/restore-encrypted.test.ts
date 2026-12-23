@@ -49,13 +49,13 @@ vi.mock("#/features/apps/app-jobs.server.ts", async () => {
 			},
 			_ctx: unknown,
 			command: string,
-			failure: string | ((detail: string) => Error),
+			failure: string | ((detail: string, exitCode: number) => Error),
 			options: { input?: string } = {},
 		) => {
 			const result = await executor.exec(command, { input: options.input });
 			if (result.exitCode !== 0) {
 				throw typeof failure === "function"
-					? failure(result.stderr)
+					? failure(result.stderr, result.exitCode)
 					: commandError(failure as never, result.stderr);
 			}
 			return result.stdout;
@@ -78,7 +78,7 @@ const executor = {
 		state.commands.push({ command, input: options.input });
 		const ok = (stdout: string) => ({ stdout, stderr: "", exitCode: 0 });
 		if (command.includes("command -v openssl")) {
-			return state.noOpenssl ? { stdout: "", stderr: "", exitCode: 1 } : ok("");
+			return state.noOpenssl ? { stdout: "", stderr: "", exitCode: 3 } : ok("");
 		}
 		if (command.startsWith("stat -c %s")) return ok(`10\n${"a".repeat(64)}`);
 		if (command.includes("tar -tvf")) {
