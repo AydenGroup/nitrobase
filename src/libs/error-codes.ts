@@ -615,6 +615,8 @@ export interface ErrorParamsMap
 	BACKUP_SECONDARY_SAME: Record<never, never>;
 	BACKUP_SECONDARY_SAME_REMOTE: { destination: string };
 	BACKUP_COPY_STAGE_FAILED: { detail: string };
+	BACKUP_UPLOAD_MISMATCH: { expected: string; actual: string };
+	BACKUP_UPLOAD_UNVERIFIED: { destination: string };
 	SELF_BACKUP_DUMP_FAILED: { code: number; detail: string };
 	BACKUP_POLICY_CRON_INVALID: { cron: string };
 	BACKUP_POLICY_TOO_FREQUENT: { minutes: number };
@@ -2539,6 +2541,12 @@ export const errorCodes = {
 	}),
 	BACKUP_COPY_FAILED: msg({
 		id: "Copying the archive to {destination} failed: {reason}",
+	}),
+	BACKUP_UPLOAD_MISMATCH: msg({
+		id: "The uploaded object does not match the archive (expected {expected}, found {actual}).",
+	}),
+	BACKUP_UPLOAD_UNVERIFIED: msg({
+		id: "The upload to {destination} finished but could not be checked afterwards (listing the object failed).",
 	}),
 	BACKUP_SECONDARY_SAME: msg({
 		id: "The secondary destination must differ from the primary one.",

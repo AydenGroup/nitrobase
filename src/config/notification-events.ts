@@ -198,6 +198,17 @@ export const notificationEvents: EventDefinition[] = [
 		defaultEnabled: true,
 	},
 	{
+		id: "backup.upload_unverified",
+		label: msg({ id: "Backup upload could not be checked" }),
+		category: "backups",
+		severity: "warning",
+		title: msg({ id: "Backup upload not checked: {target}" }),
+		body: msg({
+			id: "The backup of {target} was uploaded to {destination}, but reading the stored object back failed, so its size and hash were not checked: {warning}",
+		}),
+		defaultEnabled: true,
+	},
+	{
 		id: "backup.size_anomaly",
 		label: msg({ id: "Backup much smaller than usual" }),
 		category: "backups",

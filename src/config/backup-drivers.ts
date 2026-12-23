@@ -42,7 +42,16 @@ export interface DestinationCapabilities {
 	 * it) and they are lost with it (not an off-site copy).
 	 */
 	onServer: boolean;
+	/**
+	 * Hash rclone reads back from the stored object without downloading it
+	 * (post-upload verification, #/server/services/backup/upload-verify.ts).
+	 * Absent: the object's size is compared alone.
+	 */
+	uploadHash?: UploadHash;
 }
+
+/** rclone hash names a destination can report cheaply. */
+export type UploadHash = "md5" | "sha1";
 
 export interface DestinationDriver<S extends z.ZodObject = z.ZodObject> {
 	type: string;
@@ -55,6 +64,11 @@ export interface DestinationDriver<S extends z.ZodObject = z.ZodObject> {
 
 /** Off-site storage reachable from any server (the usual remote). */
 const remoteStorage: DestinationCapabilities = { onServer: false };
+/** S3 APIs: the ETag (single part) or rclone's `md5chksum` metadata. */
+const s3Storage: DestinationCapabilities = {
+	onServer: false,
+	uploadHash: "md5",
+};
 
 /** One path segment chain: `a/b-c`, no dots-only segments or `..`. */
 const relativePath = z
@@ -227,7 +241,7 @@ export const destinationDrivers: DestinationDriver[] = [
 	} satisfies DestinationDriver<typeof localSchema> as DestinationDriver,
 	{
 		type: "s3",
-		capabilities: remoteStorage,
+		capabilities: s3Storage,
 		label: msg({ id: "S3-compatible" }),
 		description: msg({
 			id: "Amazon S3, MinIO, Wasabi, DigitalOcean Spaces and other S3 APIs.",
@@ -250,7 +264,7 @@ export const destinationDrivers: DestinationDriver[] = [
 	} satisfies DestinationDriver<typeof s3Schema> as DestinationDriver,
 	{
 		type: "r2",
-		capabilities: remoteStorage,
+		capabilities: s3Storage,
 		label: msg({ id: "Cloudflare R2" }),
 		description: msg({ id: "S3-compatible storage without egress fees." }),
 		schema: r2Schema,
@@ -270,7 +284,7 @@ export const destinationDrivers: DestinationDriver[] = [
 	} satisfies DestinationDriver<typeof r2Schema> as DestinationDriver,
 	{
 		type: "b2",
-		capabilities: remoteStorage,
+		capabilities: { onServer: false, uploadHash: "sha1" },
 		label: msg({ id: "Backblaze B2" }),
 		description: msg({ id: "Backblaze B2 native API." }),
 		schema: b2Schema,

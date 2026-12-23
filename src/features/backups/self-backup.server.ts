@@ -37,10 +37,12 @@ import { ensureBackupKey } from "./backup-key.server";
 import {
 	copyPolicy,
 	copyToSecondary,
+	reportUnverifiedUpload,
 	retentionBestEffort,
 } from "./backups.server";
 import { getDestinationRow, pickServer } from "./destinations.server";
 import { newWorkDir, openRclone, type RcloneSession } from "./rclone.server";
+import { verifyUpload } from "./upload-verify.server";
 
 /**
  * Nitrobase self-backup: `pg_dump` of the panel database plus a manifest,
@@ -183,12 +185,22 @@ export async function performPanelBackup(
 		if (upload.exitCode !== 0) {
 			throw rcloneFailure("upload", session.redact(upload.stderr), ctx);
 		}
+		const uploadWarning = await verifyUpload({
+			session,
+			destination,
+			key,
+			size: archive.length,
+			localHash: async (hash) => createHash(hash).update(archive).digest("hex"),
+			log: ctx,
+			signal: ctx.signal,
+		});
 		await db
 			.update(backups)
 			.set({
 				status: "success",
 				path: key,
 				sizeBytes: archive.length,
+				warnings: uploadWarning ? [uploadWarning] : null,
 				checksum,
 				durationMs: Date.now() - startedAt.getTime(),
 				finishedAt: new Date(),
@@ -200,6 +212,15 @@ export async function performPanelBackup(
 			key,
 			command: `openssl enc -d -aes-256-cbc -pbkdf2 -md sha256 -iter ${config.SELF_BACKUP_PBKDF2_ITERATIONS} -pass env:ENCRYPTION_KEY`,
 		});
+		if (uploadWarning) {
+			await reportUnverifiedUpload(
+				row,
+				uploadWarning,
+				input.actor,
+				ctx,
+				APP_NAME,
+			);
+		}
 		if (input.policyId) {
 			await retentionBestEffort(
 				input.policyId,

@@ -888,6 +888,28 @@ export const jobLogEvents = {
 	"backup.stored": success<{ key: string; sha256: string }>(
 		msg({ id: "Backup stored as {key} (sha256 {sha256}…)" }),
 	),
+	"backup.upload_verified": success<{ destination: string; check: string }>(
+		msg({ id: "Upload checked on {destination} ({check} match)" }),
+	),
+	"backup.upload_unverified": warning<{ destination: string; detail: string }>(
+		msg({
+			id: "Warning: the upload to {destination} could not be checked (listing the object failed): {detail}",
+		}),
+	),
+	"backup.upload_mismatch": failure<{
+		destination: string;
+		expected: string;
+		actual: string;
+	}>(
+		msg({
+			id: "The object stored on {destination} does not match the archive: expected {expected}, found {actual}",
+		}),
+	),
+	"backup.upload_mismatch_kept": warning<{ key: string }>(
+		msg({
+			id: "The destination is append-only: the mismatching object {key} is kept (remove it from the bucket yourself)",
+		}),
+	),
 	"backup.retention_failed": warning<{ path: string; detail: string }>(
 		msg({ id: "Warning: could not delete {path}: {detail}" }),
 	),
