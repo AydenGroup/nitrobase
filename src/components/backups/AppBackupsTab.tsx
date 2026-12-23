@@ -150,10 +150,13 @@ export const AppBackupsTab: React.FC<{ overview: AppOverview }> = ({
 					>
 						{destinations.data &&
 							policy.isFetched &&
+							// A new policy waits for the summary (its drill default
+							// is the initial state); a saved one never remounts, so
+							// a late summary cannot discard unsaved edits.
+							(policy.data || summary.isFetched) &&
 							can("backup.policy.manage") && (
 								<PolicyEditor
-									// Remounted once the summary arrives (the drill default).
-									key={`${policy.data?.id ?? "new"}-${summary.isFetched}`}
+									key={policy.data?.id ?? "new"}
 									policy={policy.data ?? null}
 									destinations={destinations.data}
 									manualRetention
