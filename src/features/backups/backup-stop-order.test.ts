@@ -85,6 +85,8 @@ vi.mock("#/db/index.ts", async () => {
 				{
 					id: "policy-1",
 					enabled: true,
+					// Manual backups are copied only with includeManual.
+					includeManual: true,
 					destinationId: "dest-1",
 					secondaryDestinationId: "dest-2",
 				},
@@ -1167,8 +1169,8 @@ describe("after the backup is stored", () => {
 	it("a backup that leaves services stopped (a move) is not copied", async () => {
 		state.policies = "copy";
 		await backup({ ...appwrite, keepStopped: true });
-		expect(state.events.map((event) => event.code)).toContain(
-			"backup.copy_skipped",
-		);
+		const codes = state.events.map((event) => event.code);
+		expect(codes).toContain("backup.copy_skipped");
+		expect(codes).not.toContain("backup.copying");
 	});
 });

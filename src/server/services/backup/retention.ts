@@ -203,12 +203,15 @@ export interface RetentionPolicy extends RetentionRule {
  *   never other backups that happen to live there;
  * - on any other destination: nothing.
  *
- * Rows already marked expired (append-only destinations) are left out.
+ * Rows already marked expired (append-only destinations) are left out,
+ * unless `includeExpired` (the destination is no longer append-only: they
+ * are ordinary candidates again).
  */
 export function ownedBy<T extends OwnedCandidate>(
 	policy: RetentionPolicy,
 	destinationId: string,
 	backups: T[],
+	options: { includeExpired?: boolean } = {},
 ): T[] {
 	const role =
 		destinationId === policy.destinationId
@@ -220,7 +223,7 @@ export function ownedBy<T extends OwnedCandidate>(
 	return backups.filter(
 		(backup) =>
 			backup.destinationId === destinationId &&
-			!backup.expiredAt &&
+			(options.includeExpired || !backup.expiredAt) &&
 			(role === "secondary" ? !!backup.copyOf : !backup.copyOf) &&
 			(backup.policyId === policy.id ||
 				(policy.includeManual &&

@@ -1,4 +1,5 @@
 import { and, desc, eq, inArray, isNull, ne, or, type SQL } from "drizzle-orm";
+import { destinationCapabilities } from "#/config/backup-drivers.ts";
 import { DATABASE_TEMPLATE_ID } from "#/config/database-engines.ts";
 import { databaseRowRequirements } from "#/config/permissions.ts";
 import { getConfig } from "#/config/server.ts";
@@ -11,6 +12,7 @@ import {
 	backupPolicies,
 	backups,
 } from "#/db/schema/backups.ts";
+import { servers } from "#/db/schema/server.ts";
 import { type CommandFailure, run } from "#/features/apps/app-jobs.server.ts";
 import {
 	appInputs,
@@ -76,6 +78,7 @@ import {
 	parseFileDigest,
 	parseSizes,
 	sizesCommand,
+	toolsCommand,
 } from "#/server/services/backup/archive.ts";
 import {
 	membersBytes,
@@ -644,6 +647,7 @@ export async function performAppBackup(
 				(await manualRetentionPolicy(app.id, input.destination.id)),
 			input.destination,
 			session,
+			app.serverId,
 			log,
 			ctx,
 		);
@@ -761,7 +765,8 @@ async function reportSizeAnomalies(
 /**
  * The policy whose secondary destination a backup to `destinationId` is
  * copied to: the scheduled run's own, or (manual runs) the app's policy
- * when its primary destination is that one (no app: the self-backup's).
+ * when its primary destination is that one and it includes manual backups
+ * (no app: the self-backup's).
  */
 export async function copyPolicy(
 	appId: string | null,
@@ -788,6 +793,10 @@ export async function copyPolicy(
 	if (!policy.enabled) return null;
 	if (policy.destinationId !== destinationId) return null;
 	if (policy.secondaryDestinationId === destinationId) return null;
+	// A manual backup is copied only when the policy's retention judges it
+	// (includeManual): the secondary owns every copy it makes, so a copy
+	// retention would never prune is never made.
+	if (!policyId && !policy.includeManual) return null;
 	return policy;
 }
 
@@ -868,16 +877,14 @@ export async function copyToSecondary(
 			`${input.primarySession.workDir}/copy-${row.id.slice(0, 8)}`,
 		);
 		// rclone mounts only its own session folder.
-		const source = `${input.primarySession.workDir}/${input.archiveFile}`;
-		const target = `${session.workDir}/${input.archiveFile}`;
-		const linked = await executor.exec(
-			`ln -- ${shellQuote(source)} ${shellQuote(target)}`,
+		await stageCopy(
+			executor,
+			input.primarySession.workDir,
+			input.archiveFile,
+			session.workDir,
+			primary.sizeBytes ?? 0,
+			log,
 		);
-		if (linked.exitCode !== 0) {
-			throw new AppError("BACKUP_COPY_STAGE_FAILED", {
-				detail: clip(linked.stderr, TEXT_LIMITS.errorDetail),
-			});
-		}
 		const upload = await session.run(
 			["copyto", `/work/${input.archiveFile}`, session.remotePath(key)],
 			{ workReadOnly: true, signal: ctx.signal },
@@ -942,11 +949,71 @@ export async function copyToSecondary(
 		return null;
 	} finally {
 		if (stored && session) {
-			await retentionBestEffort(policy.id, destination, session, log, ctx);
+			await retentionBestEffort(
+				policy.id,
+				destination,
+				session,
+				primary.serverId,
+				log,
+				ctx,
+			);
 		}
 		await session?.close().catch(() => undefined);
 	}
 	return stored;
+}
+
+/**
+ * Put the staged archive into the copy session's folder (inside the
+ * primary's staging folder). Done as root in a tools container: the
+ * archive is root-owned (the tools container wrote it), and with
+ * `fs.protected_hardlinks` a non-root SSH user may not link it. A hard
+ * link costs no disk; when one is impossible, a real copy is made only
+ * after a free-space check sized to the archive.
+ */
+async function stageCopy(
+	executor: Executor,
+	primaryWorkDir: string,
+	archiveFile: string,
+	copyWorkDir: string,
+	sizeBytes: number,
+	log: JobContext,
+): Promise<void> {
+	const tools = toolsImage();
+	const exec = (command: string, failure: CommandFailure) =>
+		run(executor, log, command, failure, {
+			quiet: true,
+			timeoutMs: getConfig().BACKUP_JOB_TIMEOUT_MS,
+		});
+	if (!copyWorkDir.startsWith(`${primaryWorkDir}/`)) {
+		throw new AppError("BACKUP_COPY_STAGE_FAILED", {
+			detail: "copy folder outside the staging folder",
+		});
+	}
+	const inside = copyWorkDir.slice(primaryWorkDir.length + 1);
+	await exec(ensureToolsImageCommand(tools), "BACKUP_TOOLS_FAILED");
+	const mounts = [{ source: primaryWorkDir, target: "/w" }];
+	const args = [`/w/${archiveFile}`, `/w/${inside}/${archiveFile}`];
+	const linked = await executor.exec(
+		toolsCommand(tools.image, mounts, 'ln -- "$1" "$2"', args),
+	);
+	if (linked.exitCode === 0) return;
+	await assertFreeSpace({
+		read: (command) => exec(command, "DISK_SPACE_READ_FAILED"),
+		log,
+		paths: [primaryWorkDir],
+		needed: sizeBytes + getConfig().BACKUP_HEADROOM_MB * 1024 * 1024,
+		refusal: "BACKUP_COPY_DISK_SPACE",
+		event: "backup.disk_space",
+	});
+	const copied = await executor.exec(
+		toolsCommand(tools.image, mounts, 'cp -- "$1" "$2"', args),
+	);
+	if (copied.exitCode !== 0) {
+		throw new AppError("BACKUP_COPY_STAGE_FAILED", {
+			detail: clip(copied.stderr || linked.stderr, TEXT_LIMITS.errorDetail),
+		});
+	}
 }
 
 /**
@@ -967,14 +1034,24 @@ export function copyKey(primaryPath: string, copyId: string): string {
 export async function retentionBestEffort(
 	/** The policy, or how to find it (null: no retention applies). */
 	policy: string | (() => Promise<string | null>),
-	destination: Pick<DestinationRow, "id" | "name" | "appendOnly">,
+	destination: Pick<DestinationRow, "id" | "name">,
 	session: RcloneSession,
+	/** The server `session` runs on (server-folder archives live there). */
+	sessionServerId: string | null,
 	log: JobLogger,
 	ctx: Pick<JobContext, "addWarnings">,
 ): Promise<void> {
 	try {
 		const policyId = typeof policy === "string" ? policy : await policy();
-		if (policyId) await applyRetention(policyId, destination, session, log);
+		if (!policyId) return;
+		const kept = await applyRetention(
+			policyId,
+			destination,
+			session,
+			log,
+			sessionServerId,
+		);
+		if (kept > 0) await ctx.addWarnings?.(kept);
 	} catch (error) {
 		log.event("backup.retention_error", {
 			destination: destination.name,
@@ -1021,33 +1098,45 @@ async function removeEmptyParent(
  * Retention of a policy on one destination (its primary, or its secondary
  * for the copies): delete the archives (and rows) no rule keeps. On an
  * append-only destination nothing is deleted: the rows are marked expired
- * and the bucket's lifecycle rules prune the objects.
+ * and the bucket's lifecycle rules prune the objects. The destination is
+ * read again from the database (the flag may have changed since the job
+ * started), and once more before each decision.
+ *
+ * `session` runs on the server `sessionServerId`. Server-folder archives
+ * live on the server that made them: those of another server (an app that
+ * moved) are deleted through a session there, or kept (with a warning)
+ * when that server is gone or not ready. Returns how many expired archives
+ * were kept (each logged as a warning).
  */
 export async function applyRetention(
 	policyId: string,
-	destination: Pick<DestinationRow, "id" | "name" | "appendOnly">,
+	destination: Pick<DestinationRow, "id">,
 	session: RcloneSession,
 	log: JobLogger,
-): Promise<void> {
+	sessionServerId: string | null,
+): Promise<number> {
 	const [policy] = await db
 		.select()
 		.from(backupPolicies)
 		.where(eq(backupPolicies.id, policyId))
 		.limit(1);
-	if (!policy) return;
+	if (!policy) return 0;
+	const current = await destinationRow(destination.id);
+	if (!current) return 0;
 	// Candidates on this destination, narrowed by `ownedBy` (the same rule
 	// as "kept because"): on the primary the policy's backups (manual ones
 	// with includeManual), never copies; on the secondary only its copies.
+	// Rows marked expired are candidates again once the destination is no
+	// longer append-only.
 	const rows = ownedBy(
 		policy,
-		destination.id,
+		current.id,
 		await db
 			.select()
 			.from(backups)
 			.where(
 				and(
-					eq(backups.destinationId, destination.id),
-					isNull(backups.expiredAt),
+					eq(backups.destinationId, current.id),
 					policy.appId
 						? or(
 								eq(backups.policyId, policy.id),
@@ -1056,6 +1145,7 @@ export async function applyRetention(
 						: eq(backups.policyId, policy.id),
 				),
 			),
+		{ includeExpired: !current.appendOnly },
 	);
 	const drilled = await drillPassedIds(rows.map((row) => row.id));
 	const expired = selectExpired(
@@ -1063,40 +1153,134 @@ export async function applyRetention(
 		policy,
 		new Date(),
 	);
-	for (const backup of expired) {
-		if (destination.appendOnly) {
-			await db
-				.update(backups)
-				.set({ expiredAt: new Date() })
-				.where(eq(backups.id, backup.id));
-			log.event("backup.retention_expired", {
-				path: backup.path ?? "",
-				destination: destination.name,
-			});
-			continue;
-		}
-		if (backup.path) {
-			const removed = await session.run([
-				"deletefile",
-				session.remotePath(backup.path),
-			]);
-			// Already gone (e.g. pruned by the bucket while the destination
-			// was append-only) is fine; other errors keep the row.
-			if (removed.exitCode !== 0 && !OBJECT_GONE.test(removed.stderr)) {
-				log.event("backup.retention_failed", {
-					path: backup.path,
-					detail: removed.stderr,
-				});
+	const onServer = destinationCapabilities(current.type).onServer;
+	const others = new Map<string, RcloneSession | null>();
+	const closers: (() => void)[] = [];
+	let kept = 0;
+	try {
+		for (const backup of expired) {
+			// Read again: append-only turned on mid-job must never delete.
+			const now = await destinationRow(current.id);
+			if (!now) break;
+			if (now.appendOnly) {
+				if (!backup.expiredAt) {
+					await db
+						.update(backups)
+						.set({ expiredAt: new Date() })
+						.where(eq(backups.id, backup.id));
+					log.event("backup.retention_expired", {
+						path: backup.path ?? "",
+						destination: now.name,
+					});
+				}
 				continue;
 			}
+			if (backup.path) {
+				let target: RcloneSession | null = session;
+				if (onServer && backup.serverId !== sessionServerId) {
+					target = backup.serverId
+						? await serverSession(backup.serverId, now, others, closers)
+						: null;
+				}
+				if (!target) {
+					log.event("backup.retention_server_missing", {
+						path: backup.path,
+					});
+					kept++;
+					continue;
+				}
+				const outcome = await deleteArchive(target, backup.path);
+				if (typeof outcome === "object") {
+					log.event("backup.retention_failed", {
+						path: backup.path,
+						detail: outcome.kept,
+					});
+					kept++;
+					continue;
+				}
+			}
+			await db.delete(backups).where(eq(backups.id, backup.id));
+			log.event("backup.retention_removed", { path: backup.path ?? "" });
 		}
-		await db.delete(backups).where(eq(backups.id, backup.id));
-		log.event("backup.retention_removed", { path: backup.path ?? "" });
+	} finally {
+		for (const other of others.values()) {
+			await other?.close().catch(() => undefined);
+		}
+		for (const close of closers) close();
 	}
+	return kept;
 }
 
-/** rclone stderr of a delete whose object does not exist. */
-const OBJECT_GONE = /not found|doesn't exist|no such/i;
+async function destinationRow(id: string): Promise<DestinationRow | null> {
+	const [row] = await db
+		.select()
+		.from(backupDestinations)
+		.where(eq(backupDestinations.id, id))
+		.limit(1);
+	return row ?? null;
+}
+
+/**
+ * An rclone session on another server (server-folder archives of an app
+ * that moved), opened once per server; null when the server is gone or not
+ * ready.
+ */
+async function serverSession(
+	serverId: string,
+	destination: DestinationRow,
+	cache: Map<string, RcloneSession | null>,
+	closers: (() => void)[],
+): Promise<RcloneSession | null> {
+	if (cache.has(serverId)) return cache.get(serverId) ?? null;
+	let opened: RcloneSession | null = null;
+	try {
+		const [server] = await db
+			.select()
+			.from(servers)
+			.where(eq(servers.id, serverId))
+			.limit(1);
+		if (server?.status === "ready") {
+			const executor = await getExecutor(server);
+			closers.push(() => executor.close());
+			opened = await openRclone(executor, destination, newWorkDir("retention"));
+		}
+	} catch (error) {
+		console.warn(
+			`[backups] retention: no session on server ${serverId}`,
+			error instanceof Error ? error.message : error,
+		);
+	}
+	cache.set(serverId, opened);
+	return opened;
+}
+
+/**
+ * Delete one archive. A failed delete counts as "already gone" only when
+ * listing its folder SUCCEEDS and the file is not in it: an error message
+ * alone ("no such host", a 404 from a renamed bucket or an edited prefix)
+ * never drops a row whose archive may still exist.
+ */
+export async function deleteArchive(
+	session: RcloneSession,
+	path: string,
+): Promise<"deleted" | "gone" | { kept: string }> {
+	const removed = await session.run(["deletefile", session.remotePath(path)]);
+	if (removed.exitCode === 0) return "deleted";
+	const kept = { kept: removed.stderr || `exit ${removed.exitCode}` };
+	const slash = path.lastIndexOf("/");
+	if (slash <= 0) return kept;
+	const listed = await session.run([
+		"lsf",
+		"--files-only",
+		session.remotePath(path.slice(0, slash)),
+	]);
+	if (listed.exitCode !== 0) return kept;
+	const name = path.slice(slash + 1);
+	const present = listed.stdout
+		.split("\n")
+		.some((line) => line.trim() === name);
+	return present ? kept : "gone";
+}
 
 /**
  * Backups (of `ids`) with a passed restore drill. `warning` (restored with
@@ -1301,14 +1485,11 @@ export async function deleteBackup(actor: Actor, id: string): Promise<void> {
 			newWorkDir("delete"),
 		);
 		try {
-			const removed = await session.run([
-				"deletefile",
-				session.remotePath(row.path),
-			]);
-			// Already gone is fine; other errors keep the row.
-			if (removed.exitCode !== 0 && !OBJECT_GONE.test(removed.stderr)) {
+			// Already gone (listing proves it) is fine; other errors keep the row.
+			const outcome = await deleteArchive(session, row.path);
+			if (typeof outcome === "object") {
 				throw new AppError("BACKUP_DELETE_FAILED", {
-					detail: clip(removed.stderr, TEXT_LIMITS.errorDetail),
+					detail: clip(outcome.kept, TEXT_LIMITS.errorDetail),
 				});
 			}
 			await removeEmptyParent(session, row.path);

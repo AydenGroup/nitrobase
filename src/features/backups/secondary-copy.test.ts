@@ -7,7 +7,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
  * failed copy never fails the backup (failed copy row, job warning,
  * `backup.copy_failed`). Retention judges each destination on its own,
  * keeps the newest drill-passed backup, and deletes nothing on an
- * append-only destination (rows are marked expired instead).
+ * append-only destination (rows are marked expired instead). A failed
+ * delete drops the row only when a listing proves the archive is gone;
+ * server-folder archives are deleted on the server that holds them.
  */
 
 vi.mock("@lingui/core/macro", () => ({
@@ -15,8 +17,8 @@ vi.mock("@lingui/core/macro", () => ({
 }));
 
 const state = vi.hoisted(() => ({
-	/** Rows `select` returns, by table name. */
-	rows: {} as Record<string, unknown[]>,
+	/** Rows `select` returns, by table name (a function: per query). */
+	rows: {} as Record<string, unknown[] | (() => unknown[])>,
 	inserted: [] as Record<string, unknown>[],
 	updates: [] as Record<string, unknown>[],
 	deleted: 0,
@@ -31,6 +33,21 @@ const state = vi.hoisted(() => ({
 	warnings: 0,
 	/** Tables whose queries fail (a database hiccup). */
 	failTables: [] as string[],
+	/** rclone result per call (default: success). */
+	rcloneResult: null as
+		| null
+		| ((args: string[]) => {
+				exitCode: number;
+				stdout: string;
+				stderr: string;
+		  } | null),
+	/** Exit status of the root `ln` / `cp` staging the copy. */
+	lnExit: 0,
+	cpExit: 0,
+	/** Free KiB `df` reports on the server. */
+	freeKib: 10_000_000,
+	/** Servers an executor was opened for (other-server retention). */
+	executors: [] as string[],
 }));
 
 vi.mock("#/db/index.ts", async () => {
@@ -47,7 +64,8 @@ vi.mock("#/db/index.ts", async () => {
 						if (state.failTables.includes(name)) {
 							throw new Error(`${name}: connection lost`);
 						}
-						return state.rows[name] ?? [];
+						const rows = state.rows[name] ?? [];
+						return typeof rows === "function" ? rows() : rows;
 					}),
 				where: () => query,
 				limit: () => query,
@@ -87,16 +105,27 @@ vi.mock("#/db/index.ts", async () => {
 });
 
 vi.mock("#/config/server.ts", () => ({
-	getConfig: () => ({ BACKUP_JOB_TIMEOUT_MS: 60_000 }),
+	getConfig: () => ({
+		BACKUP_JOB_TIMEOUT_MS: 60_000,
+		BACKUP_HEADROOM_MB: 1,
+		BACKUP_TOOLS_IMAGE: "tools:1",
+		BACKUP_TOOLS_BASE_IMAGE: "alpine:3",
+	}),
 }));
 vi.mock("#/features/deployments/deployments.server.ts", () => ({
 	redactingContext: (ctx: unknown) => ctx,
 	registerJobRecovery: () => {},
 }));
 vi.mock("#/features/apps/apps.server.ts", () => ({}));
-vi.mock("#/features/apps/app-jobs.server.ts", () => ({ run: vi.fn() }));
+vi.mock("#/features/apps/app-jobs.server.ts", () => ({
+	run: async (_executor: unknown, _ctx: unknown, command: string) =>
+		command.includes("df -Pk") ? `${state.freeKib}\n` : "",
+}));
 vi.mock("#/features/servers/servers.server.ts", () => ({
-	getExecutor: async () => ({}),
+	getExecutor: async (server: { id: string }) => {
+		state.executors.push(server.id);
+		return { close: () => {} };
+	},
 }));
 vi.mock("#/features/settings/instance-identity.server.ts", () => ({
 	requireInstanceId: async () => "inst-1",
@@ -132,6 +161,8 @@ function session(workDir: string) {
 		remotePath: (key: string) => `dest:${key}`,
 		run: async (args: string[]) => {
 			state.rclone.push({ workDir, args });
+			const custom = state.rcloneResult?.(args);
+			if (custom) return custom;
 			if (args[0] === "copyto" && state.uploadExit) {
 				return {
 					exitCode: state.uploadExit,
@@ -145,9 +176,17 @@ function session(workDir: string) {
 	};
 }
 
+const LN = `'ln -- "$1" "$2"'`;
+const CP = `'cp -- "$1" "$2"'`;
 const executor = {
 	exec: async (command: string) => {
 		state.commands.push(command);
+		if (command.includes(LN) && state.lnExit) {
+			return { exitCode: state.lnExit, stdout: "", stderr: "ln: denied" };
+		}
+		if (command.includes(CP) && state.cpExit) {
+			return { exitCode: state.cpExit, stdout: "", stderr: "cp: failed" };
+		}
 		return { exitCode: 0, stdout: "", stderr: "" };
 	},
 };
@@ -207,7 +246,12 @@ const policy = {
 	keepMonthly: null,
 } as never;
 
-const secondary = { id: "dest-b", name: "Offsite B", appendOnly: false };
+const secondary = {
+	id: "dest-b",
+	type: "s3",
+	name: "Offsite B",
+	appendOnly: false,
+};
 const primarySession = session("/staging/backup");
 
 beforeEach(() => {
@@ -226,6 +270,11 @@ beforeEach(() => {
 	state.events = [];
 	state.warnings = 0;
 	state.failTables = [];
+	state.rcloneResult = null;
+	state.lnExit = 0;
+	state.cpExit = 0;
+	state.freeKib = 10_000_000;
+	state.executors = [];
 });
 
 const copy = () =>
@@ -253,10 +302,14 @@ describe("copyToSecondary", () => {
 			status: "running",
 			createdAt: new Date("2026-12-01T00:00:00Z"),
 		});
-		// Hard-linked (never copied: no disk) into a folder inside the
-		// primary's staging, so the crash sweep of that folder removes it.
-		expect(state.commands[0]).toBe(
-			"ln -- '/staging/backup/archive.tar.zst.enc' '/staging/backup/copy-copy-1/archive.tar.zst.enc'",
+		// Hard-linked (never copied: no disk) as root in a tools container
+		// (the archive is root-owned) into a folder inside the primary's
+		// staging, so the crash sweep of that folder removes it.
+		expect(state.commands).toHaveLength(1);
+		expect(state.commands[0]).toContain("docker run --rm");
+		expect(state.commands[0]).toContain("'/staging/backup:/w");
+		expect(state.commands[0]).toContain(
+			`${LN} sh '/w/archive.tar.zst.enc' '/w/copy-copy-1/archive.tar.zst.enc'`,
 		);
 		// Its own object key: never the primary's.
 		expect(state.rclone[0]).toEqual({
@@ -311,6 +364,49 @@ describe("copyToSecondary", () => {
 		expect(state.warnings).toBe(1);
 	});
 
+	it("falls back to a real copy after a free-space check when ln fails", async () => {
+		state.lnExit = 1;
+		const row = await copy();
+		expect(row).toMatchObject({ status: "success" });
+		expect(state.commands[0]).toContain(LN);
+		expect(state.commands[1]).toContain(CP);
+		expect(state.events.map((event) => event.code)).toContain(
+			"backup.disk_space",
+		);
+	});
+
+	it("refuses the fallback copy without free space: a failed copy row", async () => {
+		state.lnExit = 1;
+		state.freeKib = 1;
+		const row = await copy();
+		expect(row).toBeNull();
+		expect(state.commands.some((command) => command.includes(CP))).toBe(false);
+		expect(state.updates[0]).toMatchObject({
+			status: "failed",
+			errorCode: "BACKUP_COPY_FAILED",
+		});
+		// The reason inside the copy failure.
+		expect(JSON.stringify(state.updates[0])).toContain(
+			"BACKUP_COPY_DISK_SPACE",
+		);
+		expect(state.rclone).toEqual([]);
+		expect(state.warnings).toBe(1);
+	});
+
+	it("a failed fallback copy is BACKUP_COPY_STAGE_FAILED", async () => {
+		state.lnExit = 1;
+		state.cpExit = 1;
+		expect(await copy()).toBeNull();
+		expect(state.updates[0]).toMatchObject({
+			status: "failed",
+			errorCode: "BACKUP_COPY_FAILED",
+		});
+		// The reason inside the copy failure.
+		expect(JSON.stringify(state.updates[0])).toContain(
+			"BACKUP_COPY_STAGE_FAILED",
+		);
+	});
+
 	it("does nothing without a secondary destination", async () => {
 		const row = await copyToSecondary(
 			{
@@ -348,6 +444,7 @@ describe("applyRetention", () => {
 			secondary,
 			session("/staging/r") as never,
 			ctx,
+			"server-1",
 		);
 		expect(state.rclone.map((call) => call.args)).toEqual([
 			["deletefile", "dest:demo/mid.tar.zst.enc"],
@@ -358,11 +455,13 @@ describe("applyRetention", () => {
 
 	it("deletes nothing on an append-only destination: rows are marked expired", async () => {
 		state.rows.backups = [old("new", 0), old("mid", 1), old("old", 2)];
+		state.rows.backup_destinations = [{ ...secondary, appendOnly: true }];
 		await applyRetention(
 			"policy-1",
-			{ ...secondary, appendOnly: true },
+			secondary,
 			session("/staging/r") as never,
 			ctx,
+			"server-1",
 		);
 		expect(state.rclone).toEqual([]);
 		expect(state.deleted).toBe(0);
@@ -383,6 +482,7 @@ describe("applyRetention", () => {
 			secondary,
 			session("/staging/r") as never,
 			ctx,
+			"server-1",
 		);
 		expect(state.rclone.map((call) => call.args)).toEqual([
 			["deletefile", "dest:demo/mid.tar.zst.enc"],
@@ -400,6 +500,7 @@ describe("applyRetention", () => {
 			secondary,
 			session("/staging/r") as never,
 			ctx,
+			"server-1",
 		);
 		expect(state.rclone.map((call) => call.args)).toEqual([
 			["deletefile", "dest:demo/old.tar.zst.enc"],
@@ -421,7 +522,9 @@ describe("copyKey", () => {
 
 describe("copyPolicy", () => {
 	it("copies for an enabled policy whose primary is the destination", async () => {
-		state.rows.backup_policies = [{ ...(policy as object), enabled: true }];
+		state.rows.backup_policies = [
+			{ ...(policy as object), enabled: true, includeManual: true },
+		];
 		expect(await copyPolicy("app-1", "dest-a")).toMatchObject({
 			id: "policy-1",
 		});
@@ -429,6 +532,22 @@ describe("copyPolicy", () => {
 	it("a paused policy copies nothing", async () => {
 		state.rows.backup_policies = [{ ...(policy as object), enabled: false }];
 		expect(await copyPolicy("app-1", "dest-a")).toBeNull();
+	});
+	it("a manual backup is copied only with includeManual", async () => {
+		state.rows.backup_policies = [
+			{ ...(policy as object), enabled: true, includeManual: false },
+		];
+		expect(await copyPolicy("app-1", "dest-a")).toBeNull();
+		// The scheduled run of the same policy is copied.
+		expect(await copyPolicy("app-1", "dest-a", "policy-1")).toMatchObject({
+			id: "policy-1",
+		});
+		state.rows.backup_policies = [
+			{ ...(policy as object), enabled: true, includeManual: true },
+		];
+		expect(await copyPolicy("app-1", "dest-a")).toMatchObject({
+			id: "policy-1",
+		});
 	});
 	it("a backup to another destination is not copied", async () => {
 		state.rows.backup_policies = [{ ...(policy as object), enabled: true }];
@@ -452,14 +571,13 @@ describe("applyRetention ownership", () => {
 				policyId: null,
 			}),
 			old("other-policy", 3, { copyOf: "x", policyId: "policy-2" }),
-			// Already expired (append-only earlier): left alone.
-			old("expired", 4, { expiredAt: new Date() }),
 		];
 		await applyRetention(
 			"policy-1",
 			secondary,
 			session("/staging/r") as never,
 			ctx,
+			"server-1",
 		);
 		expect(state.rclone.map((call) => call.args)).toEqual([
 			["deletefile", "dest:demo/mid.tar.zst.enc"],
@@ -473,32 +591,215 @@ describe("applyRetention ownership", () => {
 			// A copy stored on dest-a (it was the secondary once).
 			{ ...old("c-old", 2), destinationId: "dest-a" },
 		];
+		state.rows.backup_destinations = [
+			{ id: "dest-a", type: "s3", name: "Primary A", appendOnly: false },
+		];
 		await applyRetention(
 			"policy-1",
-			{ id: "dest-a", name: "Primary A", appendOnly: false },
+			{ id: "dest-a" },
 			session("/staging/r") as never,
 			ctx,
+			"server-1",
 		);
 		expect(state.rclone.map((call) => call.args)).toEqual([
 			["deletefile", "dest:demo/p-old.tar.zst.enc"],
 		]);
 	});
 
-	it("an archive already gone counts as deleted", async () => {
+	it("rows marked expired are candidates again once not append-only", async () => {
+		state.rows.backups = [
+			old("new", 0),
+			old("expired", 1, { expiredAt: new Date() }),
+		];
+		await applyRetention(
+			"policy-1",
+			secondary,
+			session("/staging/r") as never,
+			ctx,
+			"server-1",
+		);
+		expect(state.rclone.map((call) => call.args)).toEqual([
+			["deletefile", "dest:demo/expired.tar.zst.enc"],
+		]);
+		expect(removed()).toEqual(["demo/expired.tar.zst.enc"]);
+	});
+
+	it("append-only turned on mid-job: the rest is marked, never deleted", async () => {
+		state.rows.backups = [old("new", 0), old("mid", 1), old("old", 2)];
+		let reads = 0;
+		// Read once for candidates, once before each decision: on from the
+		// second decision.
+		state.rows.backup_destinations = () => [
+			{ ...secondary, appendOnly: ++reads > 2 },
+		];
+		await applyRetention(
+			"policy-1",
+			secondary,
+			session("/staging/r") as never,
+			ctx,
+			"server-1",
+		);
+		expect(state.rclone.map((call) => call.args)).toEqual([
+			["deletefile", "dest:demo/mid.tar.zst.enc"],
+		]);
+		expect(removed()).toEqual(["demo/mid.tar.zst.enc"]);
+		expect(state.updates).toHaveLength(1);
+		expect(state.updates[0]?.expiredAt).toBeInstanceOf(Date);
+	});
+});
+
+/** Paths retention removed (row deleted), in order. */
+const removed = () =>
+	state.events
+		.filter((event) => event.code === "backup.retention_removed")
+		.map((event) => (event.params as { path: string }).path);
+const failedDelete = (stderr: string) => (args: string[]) =>
+	args[0] === "deletefile" ? { exitCode: 1, stdout: "", stderr } : null;
+
+describe("a failed delete", () => {
+	const twoRows = () => {
 		state.rows.backups = [old("new", 0), old("gone", 1)];
-		const gone = session("/staging/r");
-		const r = {
-			...gone,
-			run: async (args: string[]) => {
-				state.rclone.push({ workDir: "/staging/r", args });
-				return {
-					exitCode: 1,
-					stdout: "",
-					stderr: "Failed to deletefile: object not found",
-				};
-			},
-		};
-		await applyRetention("policy-1", secondary, r as never, ctx);
+	};
+	const prune = () =>
+		applyRetention(
+			"policy-1",
+			secondary,
+			session("/staging/r") as never,
+			ctx,
+			"server-1",
+		);
+
+	it("drops the row only when the folder listing lacks the archive", async () => {
+		twoRows();
+		const deleteFails = failedDelete("object not found");
+		state.rcloneResult = (args) =>
+			deleteFails(args) ??
+			(args[0] === "lsf"
+				? { exitCode: 0, stdout: "new.tar.zst.enc\n", stderr: "" }
+				: null);
+		expect(await prune()).toBe(0);
+		expect(state.rclone.map((call) => call.args)).toEqual([
+			["deletefile", "dest:demo/gone.tar.zst.enc"],
+			["lsf", "--files-only", "dest:demo"],
+		]);
 		expect(state.deleted).toBe(1);
+		expect(removed()).toEqual(["demo/gone.tar.zst.enc"]);
+	});
+
+	it("a DNS error keeps the row, even when its text says 'no such'", async () => {
+		twoRows();
+		state.rcloneResult = (args) =>
+			args[0] === "deletefile" || args[0] === "lsf"
+				? {
+						exitCode: 1,
+						stdout: "",
+						stderr: "dial tcp: lookup s3.example.com: no such host",
+					}
+				: null;
+		expect(await prune()).toBe(1);
+		expect(state.deleted).toBe(0);
+		expect(removed()).toEqual([]);
+		expect(state.events.map((event) => event.code)).toContain(
+			"backup.retention_failed",
+		);
+	});
+
+	it("a 403 keeps the row when the archive is still listed", async () => {
+		twoRows();
+		const deleteFails = failedDelete("AccessDenied: 403 Forbidden");
+		state.rcloneResult = (args) =>
+			deleteFails(args) ??
+			(args[0] === "lsf"
+				? {
+						exitCode: 0,
+						stdout: "new.tar.zst.enc\ngone.tar.zst.enc\n",
+						stderr: "",
+					}
+				: null);
+		expect(await prune()).toBe(1);
+		expect(state.deleted).toBe(0);
+	});
+
+	it("a failed listing keeps the row (never inferred from the message)", async () => {
+		twoRows();
+		state.rcloneResult = (args) =>
+			args[0] === "deletefile"
+				? { exitCode: 1, stdout: "", stderr: "object not found" }
+				: args[0] === "lsf"
+					? { exitCode: 3, stdout: "", stderr: "directory not found" }
+					: null;
+		expect(await prune()).toBe(1);
+		expect(state.deleted).toBe(0);
+		expect(removed()).toEqual([]);
+	});
+});
+
+describe("server-folder retention across servers", () => {
+	const folder = {
+		id: "dest-b",
+		type: "local",
+		name: "Server folder",
+		appendOnly: false,
+	};
+	beforeEach(() => {
+		state.rows.backup_destinations = [folder];
+		state.rows.backups = [
+			old("new", 0),
+			old("moved", 1, { serverId: "server-2" }),
+		];
+	});
+
+	it("deletes an archive of another server through a session there", async () => {
+		state.rows.servers = [{ id: "server-2", status: "ready" }];
+		expect(
+			await applyRetention(
+				"policy-1",
+				folder,
+				session("/staging/r") as never,
+				ctx,
+				"server-1",
+			),
+		).toBe(0);
+		expect(state.executors).toEqual(["server-2"]);
+		expect(state.rclone).toEqual([
+			{
+				workDir: "/staging/retention",
+				args: ["deletefile", "dest:demo/moved.tar.zst.enc"],
+			},
+		]);
+		expect(removed()).toEqual(["demo/moved.tar.zst.enc"]);
+	});
+
+	it("keeps it (with a warning) when that server is gone", async () => {
+		state.rows.servers = [];
+		expect(
+			await applyRetention(
+				"policy-1",
+				folder,
+				session("/staging/r") as never,
+				ctx,
+				"server-1",
+			),
+		).toBe(1);
+		expect(state.rclone).toEqual([]);
+		expect(state.deleted).toBe(0);
+		expect(state.events.map((event) => event.code)).toContain(
+			"backup.retention_server_missing",
+		);
+	});
+
+	it("keeps it when that server is not ready", async () => {
+		state.rows.servers = [{ id: "server-2", status: "unreachable" }];
+		expect(
+			await applyRetention(
+				"policy-1",
+				folder,
+				session("/staging/r") as never,
+				ctx,
+				"server-1",
+			),
+		).toBe(1);
+		expect(state.executors).toEqual([]);
+		expect(state.deleted).toBe(0);
 	});
 });

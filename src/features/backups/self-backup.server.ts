@@ -201,7 +201,14 @@ export async function performPanelBackup(
 			command: `openssl enc -d -aes-256-cbc -pbkdf2 -md sha256 -iter ${config.SELF_BACKUP_PBKDF2_ITERATIONS} -pass env:ENCRYPTION_KEY`,
 		});
 		if (input.policyId) {
-			await retentionBestEffort(input.policyId, destination, session, ctx, ctx);
+			await retentionBestEffort(
+				input.policyId,
+				destination,
+				session,
+				server.id,
+				ctx,
+				ctx,
+			);
 		}
 		const [done] = await db
 			.select()

@@ -403,4 +403,9 @@ describe("ownedBy", () => {
 	it("another destination: nothing", () => {
 		expect(ownedBy(policy, "third", rows)).toEqual([]);
 	});
+	it("rows marked expired count again once not append-only (includeExpired)", () => {
+		expect(
+			ids(ownedBy(policy, "secondary", rows, { includeExpired: true })),
+		).toEqual(["c", "c-manual", "c-expired"]);
+	});
 });

@@ -891,6 +891,11 @@ export const jobLogEvents = {
 	"backup.retention_failed": warning<{ path: string; detail: string }>(
 		msg({ id: "Warning: could not delete {path}: {detail}" }),
 	),
+	"backup.retention_server_missing": warning<{ path: string }>(
+		msg({
+			id: "Warning: kept {path} past retention: it is in a server folder on a server that is gone or not ready",
+		}),
+	),
 	"backup.retention_removed": info<{ path: string }>(
 		msg({ id: "Retention: removed {path}" }),
 	),
