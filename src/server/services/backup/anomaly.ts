@@ -67,14 +67,15 @@ export function median(values: readonly number[]): number {
  *   drop is larger than `floorBytes` (tiny members never warn);
  * - it is missing now but was in every backup of the history (one that
  *   came and went is not a pattern), unless its median is under the floor.
- * Needs at least `minHistory` previous backups.
+ * Needs at least `minHistory` previous backups (default 2: one odd
+ * backup is not a baseline).
  */
 export function detectSizeAnomalies(
 	current: readonly BackupMemberSize[],
 	history: readonly (readonly BackupMemberSize[])[],
 	options: { shrinkRatio: number; floorBytes: number; minHistory?: number },
 ): ErrorInfo[] {
-	if (history.length < (options.minHistory ?? 1)) return [];
+	if (history.length < (options.minHistory ?? 2)) return [];
 	const past = new Map<string, { member: BackupMemberSize; sizes: number[] }>();
 	for (const backup of history) {
 		for (const member of backup.filter(isDataMember)) {

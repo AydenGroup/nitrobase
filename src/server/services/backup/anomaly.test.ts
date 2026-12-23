@@ -33,6 +33,13 @@ describe("detectSizeAnomalies", () => {
 
 	it("is quiet without history, and when sizes are as usual or grow", () => {
 		expect(detectSizeAnomalies([db(1)], [], options)).toEqual([]);
+		// One previous backup is not a baseline (default minHistory 2).
+		expect(detectSizeAnomalies([db(1)], [usual], options)).toEqual([]);
+		expect(
+			codes(
+				detectSizeAnomalies([db(1)], [usual], { ...options, minHistory: 1 }),
+			),
+		).toContain("BACKUP_MEMBER_SHRANK");
 		expect(detectSizeAnomalies(usual, history, options)).toEqual([]);
 		expect(
 			detectSizeAnomalies(
@@ -116,7 +123,10 @@ describe("detectSizeAnomalies", () => {
 		expect(
 			detectSizeAnomalies(
 				[{ ...env, size: 1 }, db(100 * MiB), volume("uploads", 40 * MiB)],
-				[[{ ...env, size: 50 * MiB }, ...usual.slice(1)]],
+				[
+					[{ ...env, size: 50 * MiB }, ...usual.slice(1)],
+					[{ ...env, size: 50 * MiB }, ...usual.slice(1)],
+				],
 				options,
 			),
 		).toEqual([]);
