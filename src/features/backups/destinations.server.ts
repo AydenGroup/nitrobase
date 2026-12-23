@@ -24,7 +24,7 @@ import {
 } from "#/server/services/endpoint-guard.ts";
 import { decrypt, encrypt } from "#/utils/crypto.ts";
 import { AppError, toolOutputError } from "#/utils/error.ts";
-import { newWorkDir, openRclone } from "./rclone.server";
+import { assertSeparateStorage, newWorkDir, openRclone } from "./rclone.server";
 import type {
 	DestinationDTO,
 	DestinationRow,
@@ -180,33 +180,45 @@ export async function updateDestination(
 	>;
 	const config = validateConfig(row.type, input.config, previous);
 	await assertPublicEndpoint(config);
-	await db
-		.update(backupDestinations)
-		.set({
-			name: input.name,
-			configEncrypted: encrypt(JSON.stringify(config)),
-			...(input.appendOnly !== undefined && { appendOnly: input.appendOnly }),
-			updatedAt: new Date(),
-		})
-		.where(eq(backupDestinations.id, row.id));
-	audit({
-		actor,
-		action: "backup.destination.update",
-		targetType: "backup_destination",
-		targetId: row.id,
-	});
-	if (input.appendOnly !== undefined && input.appendOnly !== row.appendOnly) {
-		if (!input.appendOnly) {
+	const configEncrypted = encrypt(JSON.stringify(config));
+	await assertPoliciesKeepSeparateStorage({ ...row, configEncrypted });
+	const appendOnlyChanged =
+		input.appendOnly !== undefined && input.appendOnly !== row.appendOnly;
+	// One transaction: retention reads the flag before each decision, and
+	// must never see it off while rows it marked expired stay marked (or on
+	// with those rows already cleared).
+	await db.transaction(async (tx) => {
+		await tx
+			.update(backupDestinations)
+			.set({
+				name: input.name,
+				configEncrypted,
+				...(input.appendOnly !== undefined && {
+					appendOnly: input.appendOnly,
+				}),
+				updatedAt: new Date(),
+			})
+			.where(eq(backupDestinations.id, row.id));
+		if (appendOnlyChanged && !input.appendOnly) {
 			// Retention may delete here again: backups it only marked expired
 			// while the destination was append-only are judged again (an
-			// archive the bucket already pruned counts as deleted).
-			await db
+			// archive the bucket already pruned counts as deleted once a
+			// listing shows it is gone).
+			await tx
 				.update(backups)
 				.set({ expiredAt: null })
 				.where(
 					and(eq(backups.destinationId, row.id), isNotNull(backups.expiredAt)),
 				);
 		}
+	});
+	audit({
+		actor,
+		action: "backup.destination.update",
+		targetType: "backup_destination",
+		targetId: row.id,
+	});
+	if (appendOnlyChanged) {
 		audit({
 			actor,
 			action: "backup.destination.append_only",
@@ -214,6 +226,45 @@ export async function updateDestination(
 			targetId: row.id,
 			meta: { appendOnly: input.appendOnly },
 		});
+	}
+}
+
+/**
+ * A destination's new settings must keep every policy using it (as primary
+ * or secondary) with its secondary on separate storage.
+ */
+async function assertPoliciesKeepSeparateStorage(
+	updated: DestinationRow,
+): Promise<void> {
+	const policies = await db
+		.select({
+			destinationId: backupPolicies.destinationId,
+			secondaryDestinationId: backupPolicies.secondaryDestinationId,
+		})
+		.from(backupPolicies)
+		.where(
+			or(
+				eq(backupPolicies.destinationId, updated.id),
+				eq(backupPolicies.secondaryDestinationId, updated.id),
+			),
+		);
+	for (const policy of policies) {
+		if (!policy.secondaryDestinationId) continue;
+		const otherId =
+			policy.destinationId === updated.id
+				? policy.secondaryDestinationId
+				: policy.destinationId;
+		const [other] = await db
+			.select()
+			.from(backupDestinations)
+			.where(eq(backupDestinations.id, otherId))
+			.limit(1);
+		if (!other) continue;
+		if (policy.destinationId === updated.id) {
+			assertSeparateStorage(updated, other);
+		} else {
+			assertSeparateStorage(other, updated);
+		}
 	}
 }
 

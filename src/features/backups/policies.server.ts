@@ -43,8 +43,8 @@ export { registerDrillSweep } from "./drill.server";
 
 import { appPolicy, startAppBackup } from "./jobs.server";
 import {
+	assertSeparateStorage,
 	listWorkDirs,
-	remoteIdentity,
 	removeWorkDirs,
 	sweepStaleWorkDirs,
 	type WorkDirView,
@@ -107,7 +107,10 @@ function gfsValues(
 
 /**
  * The secondary destination to save (omitted: unchanged): one the caller
- * can use, never the primary itself.
+ * can use, never the primary itself nor the same storage. The storage
+ * check runs only when the primary or the secondary changes (editing the
+ * schedule of a saved policy never fails on it; editing a destination
+ * runs it again for every policy using that destination).
  */
 async function resolveSecondary(
 	actor: Actor,
@@ -123,13 +126,15 @@ async function resolveSecondary(
 		throw new AppError("BACKUP_SECONDARY_SAME");
 	}
 	const secondaryRow = await getDestinationRow(actor, secondary);
-	const primaryRow = await getDestinationRow(actor, input.destinationId);
-	// Two rows reaching the same bucket/prefix (or server folder) are one
-	// copy, not two.
-	if (remoteIdentity(secondaryRow) === remoteIdentity(primaryRow)) {
-		throw new AppError("BACKUP_SECONDARY_SAME_REMOTE", {
-			destination: secondaryRow.name,
-		});
+	const changed =
+		!existing ||
+		existing.destinationId !== input.destinationId ||
+		existing.secondaryDestinationId !== secondary;
+	if (changed) {
+		assertSeparateStorage(
+			await getDestinationRow(actor, input.destinationId),
+			secondaryRow,
+		);
 	}
 	return secondary;
 }

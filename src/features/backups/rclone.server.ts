@@ -58,21 +58,75 @@ function destinationConfig(destination: DestinationRow) {
 }
 
 /**
- * Where a destination stores objects, normalised: two destination rows
- * with the same identity are the same place (driver kind, endpoint or
- * server folder, bucket and prefix). No secrets in it.
+ * Where a destination stores objects, normalised (no secrets): driver
+ * kind, endpoint (host lowercased; scheme and default ports :443/:80
+ * dropped) and the bucket/prefix path segments. Server folders have no
+ * endpoint: they are on whichever server runs the backup.
  */
-export function remoteIdentity(destination: DestinationRow): string {
+export interface StorageLocation {
+	onServer: boolean;
+	type: string;
+	endpoint: string;
+	segments: string[];
+}
+
+export function storageLocation(destination: DestinationRow): StorageLocation {
 	const { driver, config } = destinationConfig(destination);
 	const remote = driver.toRclone(config as never, {
 		localRoot: getConfig().BACKUP_LOCAL_ROOT,
 	});
-	const base = remote.base.replace(/\/+$/, "").replace(/\/{2,}/g, "/");
-	if (driver.capabilities.onServer) return `server|${base}`;
-	const endpoint = (remote.section.endpoint ?? remote.section.type ?? "")
+	const segments = remote.base.split("/").filter(Boolean);
+	if (driver.capabilities.onServer) {
+		return { onServer: true, type: "server", endpoint: "", segments };
+	}
+	return {
+		onServer: false,
+		type: String(remote.section.type ?? ""),
+		endpoint: normaliseEndpoint(String(remote.section.endpoint ?? "")),
+		segments,
+	};
+}
+
+function normaliseEndpoint(endpoint: string): string {
+	return endpoint
+		.trim()
 		.toLowerCase()
-		.replace(/\/+$/, "");
-	return `${remote.section.type}|${endpoint}|${base}`;
+		.replace(/^[a-z][a-z0-9+.-]*:\/\//, "")
+		.replace(/\/+$/, "")
+		.replace(/:(443|80)$/, "");
+}
+
+/**
+ * Whether two destinations may hold the same objects, so a copy on one is
+ * not a second copy: any two server folders (one server's disk, whatever
+ * the folders), or the same driver and endpoint where one bucket/prefix
+ * is the other's or nested in it (by path segment: `backups/a` is in
+ * `backups`, `backups-old` is not). Aliases it cannot see (a CNAME, an
+ * IP for a host name, virtual-host vs path style) count as different.
+ */
+export function sameStorage(a: StorageLocation, b: StorageLocation): boolean {
+	if (a.onServer || b.onServer) return a.onServer && b.onServer;
+	if (a.type !== b.type || a.endpoint !== b.endpoint) return false;
+	const n = Math.min(a.segments.length, b.segments.length);
+	for (let i = 0; i < n; i++) {
+		if (a.segments[i] !== b.segments[i]) return false;
+	}
+	return true;
+}
+
+/**
+ * Refuse a secondary destination that is the same storage as the primary
+ * (`sameStorage`): its copies would not be a second copy.
+ */
+export function assertSeparateStorage(
+	primary: DestinationRow,
+	secondary: DestinationRow,
+): void {
+	if (sameStorage(storageLocation(primary), storageLocation(secondary))) {
+		throw new AppError("BACKUP_SECONDARY_SAME_REMOTE", {
+			destination: secondary.name,
+		});
+	}
 }
 
 /** A fresh staging folder name under the managed backup work root. */
