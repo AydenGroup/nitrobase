@@ -549,7 +549,7 @@ export const apiRoutes: ApiRoute[] = [
 		path: "/apps/{appId}/backups",
 		permission: "backup.view",
 		summary:
-			"List the app's backups (newest first): id, status, kind, size, destination, timestamps. Start one with backupApp",
+			"List the app's backups (newest first): id, status, kind, size, destination, timestamps. A secondary-destination copy has copyOf (the id of the backup it copies); expiredAt marks a backup past retention on an append-only destination (its archive may be gone); keptBecause lists the retention rules keeping it. Start one with backupApp",
 		params: z.object({ appId: id }),
 		handler: async ({ actor, params }) => {
 			// Unknown or foreign apps are APP_NOT_FOUND; databases need their view.
@@ -604,13 +604,14 @@ export const apiRoutes: ApiRoute[] = [
 		path: "/backups/destinations",
 		permission: "backup.view",
 		summary:
-			"List the team's backup destinations as { id, name, type } (no credentials). Pass an id as backupApp's destinationId",
+			"List the team's backup destinations as { id, name, type, appendOnly } (no credentials; appendOnly: Nitrobase never deletes archives there). Pass an id as backupApp's destinationId",
 		params: none,
 		handler: async ({ actor }) =>
 			(await listDestinations(actor)).map((row) => ({
 				id: row.id,
 				name: row.name,
 				type: row.type,
+				appendOnly: row.appendOnly,
 			})),
 	}),
 	route({
