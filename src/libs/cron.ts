@@ -106,3 +106,15 @@ export function minIntervalMinutes(pattern: string, samples = 5): number {
 	}
 	return min;
 }
+
+/**
+ * Weekly restore drill schedule a new policy starts with: 04:00 or 05:00
+ * (after the default nightly backup at 03:00) on a weekday picked from
+ * `seed` (an app id), so the drills of many apps do not all start at
+ * once. Stable for a seed; a preset the form shows as "weekly".
+ */
+export function defaultDrillCron(seed: string): string {
+	let hash = 0;
+	for (const char of seed) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+	return `0 ${4 + (hash % 2)} * * ${Math.floor(hash / 2) % 7}`;
+}

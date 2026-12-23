@@ -1,0 +1,1 @@
+ALTER TABLE "backup_policies" ADD COLUMN "drill_enabled_at" timestamp;

@@ -250,6 +250,12 @@ export async function saveAppPolicy(
 		enabled: input.enabled,
 		drillCron,
 		drillServerId,
+		// The stale drill alert counts from when drills were turned on.
+		drillEnabledAt: drillCron
+			? existing?.drillCron
+				? (existing.drillEnabledAt ?? existing.createdAt)
+				: new Date()
+			: null,
 		updatedAt: new Date(),
 	};
 	const [policy] = existing

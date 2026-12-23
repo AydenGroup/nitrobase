@@ -133,6 +133,12 @@ export const backupPolicies = pgTable(
 			onDelete: "set null",
 		}),
 		drillLastRunAt: timestamp("drill_last_run_at"),
+		/**
+		 * When the drill schedule was turned on (null: off, or turned on
+		 * before this column existed: `created_at` stands in). The stale
+		 * drill alert waits BACKUP_DRILL_STALE_DAYS from here.
+		 */
+		drillEnabledAt: timestamp("drill_enabled_at"),
 		createdAt: timestamp("created_at").defaultNow().notNull(),
 		updatedAt: timestamp("updated_at").defaultNow().notNull(),
 	},

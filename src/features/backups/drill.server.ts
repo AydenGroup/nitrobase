@@ -45,7 +45,7 @@ import {
 import type { ServerRow } from "#/features/servers/schema.ts";
 import { getExecutor } from "#/features/servers/servers.server.ts";
 import { requireInstanceId } from "#/features/settings/instance-identity.server.ts";
-import type { CodedValue } from "#/libs/coded.ts";
+import type { CodedValue, ErrorInfo } from "#/libs/coded.ts";
 import { clip } from "#/libs/format.ts";
 import { audit } from "#/server/services/audit.ts";
 import { toolsCommand } from "#/server/services/backup/archive.ts";
@@ -159,6 +159,48 @@ export async function assertDrillable(
 	const server = await drillServer(actor, source, destination, serverId);
 	assertCanAccess(actor, server, "app.deploy", "SERVER_NOT_FOUND");
 	return { templateId, custom, server };
+}
+
+/**
+ * Whether `actor` could schedule drills of `app` (the policy form prefills
+ * a weekly drill only then): the checks a drill makes before anything
+ * exists, read-only. Refused: the coded reason (shown as a hint).
+ */
+export async function drillAvailability(
+	actor: Actor,
+	app: Pick<
+		AppRow,
+		"id" | "templateId" | "version" | "customSpecEncrypted" | "serverId"
+	>,
+): Promise<{ available: boolean; reason: ErrorInfo | null }> {
+	try {
+		await assertDrillable(
+			actor,
+			{ ...app, appId: app.id },
+			// Remote storage: the app's own server runs the drill either way.
+			{ type: "" },
+			undefined,
+		);
+		return { available: true, reason: null };
+	} catch (error) {
+		return { available: false, reason: errorInfoOf(error) };
+	}
+}
+
+/** Finished time of the newest passed drill of an app's backups. */
+export async function lastPassedDrillAt(appId: string): Promise<Date | null> {
+	const [row] = await db
+		.select({
+			startedAt: backupDrills.startedAt,
+			finishedAt: backupDrills.finishedAt,
+		})
+		.from(backupDrills)
+		.where(
+			and(eq(backupDrills.appId, appId), eq(backupDrills.status, "passed")),
+		)
+		.orderBy(desc(backupDrills.startedAt))
+		.limit(1);
+	return row ? (row.finishedAt ?? row.startedAt) : null;
 }
 
 /** Start a restore drill of one backup (refused like a restore as a new app). */

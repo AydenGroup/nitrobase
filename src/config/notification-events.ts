@@ -242,6 +242,17 @@ export const notificationEvents: EventDefinition[] = [
 		defaultEnabled: false,
 	},
 	{
+		id: "backup.drill_stale",
+		label: msg({ id: "No recent passed restore drill" }),
+		category: "backups",
+		severity: "warning",
+		title: msg({ id: "No recent restore drill: {target}" }),
+		body: msg({
+			id: "{target} schedules restore drills, but none passed in {days} days, so its backups are not proven to restore. Check the restore drills on its backups page.",
+		}),
+		defaultEnabled: true,
+	},
+	{
 		id: "backup.stale",
 		label: msg({ id: "No recent successful backup" }),
 		category: "backups",

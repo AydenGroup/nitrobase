@@ -1461,9 +1461,11 @@ export async function listBackups(
 		.orderBy(desc(backups.createdAt))
 		.limit(500);
 	const drills = await lastDrills(rows.map((row) => row.id));
+	const passed = await lastPassedDrills(rows.map((row) => row.id));
 	const kept = await keptBecause(rows);
 	return rows.map((row) => ({
 		...row,
+		drillPassed: passed.get(row.id) ?? null,
 		lastDrill: drills.get(row.id) ?? null,
 		keptBecause: kept.get(row.id) ?? null,
 	}));
@@ -1534,6 +1536,35 @@ async function lastDrills(
 	return new Map(
 		rows.flatMap(({ backupId, ...drill }) =>
 			backupId ? [[backupId, drill] as const] : [],
+		),
+	);
+}
+
+/** Newest passed restore drill of each backup (the "restore-tested" badge). */
+async function lastPassedDrills(
+	backupIds: string[],
+): Promise<Map<string, NonNullable<BackupDTO["drillPassed"]>>> {
+	if (backupIds.length === 0) return new Map();
+	const rows = await db
+		.selectDistinctOn([backupDrills.backupId], {
+			backupId: backupDrills.backupId,
+			id: backupDrills.id,
+			startedAt: backupDrills.startedAt,
+			finishedAt: backupDrills.finishedAt,
+		})
+		.from(backupDrills)
+		.where(
+			and(
+				inArray(backupDrills.backupId, backupIds),
+				eq(backupDrills.status, "passed"),
+			),
+		)
+		.orderBy(backupDrills.backupId, desc(backupDrills.startedAt));
+	return new Map(
+		rows.flatMap(({ backupId, id, startedAt, finishedAt }) =>
+			backupId
+				? [[backupId, { id, at: finishedAt ?? startedAt }] as const]
+				: [],
 		),
 	);
 }

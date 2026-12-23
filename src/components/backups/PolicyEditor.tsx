@@ -10,9 +10,11 @@ import {
 	Text,
 } from "@mantine/core";
 import { type ReactNode, useEffect, useState } from "react";
+import { ErrorText } from "#/components/ui/ErrorText.tsx";
 import { destinationCapabilities } from "#/config/backup-drivers.ts";
 import { BACKUP_POLICY, MAX_DAYS } from "#/config/shared.ts";
 import type { DestinationDTO, PolicyDTO } from "#/features/backups/schema.ts";
+import type { ErrorInfo } from "#/libs/coded.ts";
 import { ScheduleFields } from "./ScheduleFields";
 
 export interface PolicyValues {
@@ -53,6 +55,13 @@ export const PolicyEditor: React.FC<{
 	manualRetention?: boolean;
 	/** Offer scheduled restore drills on these servers (app policies). */
 	drillServers?: { value: string; label: string }[];
+	/**
+	 * A new policy starts with weekly drills on this schedule (only when
+	 * the app is drillable by the viewer). Existing policies keep theirs.
+	 */
+	drillDefaultCron?: string | null;
+	/** Why a new policy starts without drills (shown as a hint). */
+	drillHint?: ErrorInfo | null;
 }> = ({
 	policy,
 	destinations,
@@ -64,6 +73,8 @@ export const PolicyEditor: React.FC<{
 	extraValid = true,
 	manualRetention = false,
 	drillServers,
+	drillDefaultCron,
+	drillHint,
 }) => {
 	const { i18n } = useLingui();
 	const [destinationId, setDestinationId] = useState<string | null>(
@@ -93,9 +104,12 @@ export const PolicyEditor: React.FC<{
 	const [includeManual, setIncludeManual] = useState(
 		policy?.includeManual ?? false,
 	);
-	const [drills, setDrills] = useState(!!policy?.drillCron);
+	// Drills by default: a new policy of a drillable app starts with them.
+	const [drills, setDrills] = useState(
+		policy ? !!policy.drillCron : !!(drillServers && drillDefaultCron),
+	);
 	const [drillCron, setDrillCron] = useState(
-		policy?.drillCron ?? BACKUP_POLICY.defaultDrillCron,
+		policy?.drillCron ?? drillDefaultCron ?? BACKUP_POLICY.defaultDrillCron,
 	);
 	const [drillServer, setDrillServer] = useState(
 		policy?.drillServerId ?? APP_SERVER,
@@ -273,6 +287,16 @@ export const PolicyEditor: React.FC<{
 							changed(setDrills)(event.currentTarget.checked)
 						}
 					/>
+					{!policy && !drills && drillHint && (
+						<Stack gap={2}>
+							<Text size="xs" c="dimmed">
+								{i18n._(
+									"Not turned on by default: a restore drill of this app would be refused.",
+								)}
+							</Text>
+							<ErrorText size="xs" c="dimmed" error={drillHint} />
+						</Stack>
+					)}
 					{drills && (
 						<>
 							<ScheduleFields
@@ -307,6 +331,13 @@ export const PolicyEditor: React.FC<{
 						</>
 					)}
 				</>
+			)}
+			{!drillServers && !policy && drillHint && (
+				<Text size="xs" c="dimmed">
+					{i18n._(
+						"Restore drills are not scheduled by default: you cannot schedule drills of this app.",
+					)}
+				</Text>
 			)}
 			{error && (
 				<Text size="sm" c="red">
