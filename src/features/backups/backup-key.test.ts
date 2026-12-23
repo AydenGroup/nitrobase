@@ -19,6 +19,7 @@ const state = vi.hoisted(() => ({
 	rows: new Map<string, unknown>(),
 	audits: [] as { action: string; meta?: unknown }[],
 	auditFails: false,
+	locks: 0,
 }));
 
 vi.mock("drizzle-orm", async (importOriginal) => ({
@@ -37,8 +38,8 @@ function matching(condition: { op: string; value: string }) {
 		.map(([key, value]) => ({ key, value }));
 }
 
-vi.mock("#/db/index.ts", () => ({
-	db: {
+vi.mock("#/db/index.ts", () => {
+	const api = {
 		select: () => ({
 			from: () => ({
 				where: (condition: { op: string; value: string }) =>
@@ -55,10 +56,48 @@ vi.mock("#/db/index.ts", () => ({
 				onConflictDoUpdate: async () => {
 					state.rows.set(row.key, row.value);
 				},
+				// A plain insert: the primary key is unique.
+				// biome-ignore lint/suspicious/noThenProperty: drizzle inserts are awaited as is
+				then: (resolve: () => void, reject: (error: Error) => void) => {
+					if (state.rows.has(row.key)) {
+						reject(new Error(`duplicate key ${row.key}`));
+					} else {
+						state.rows.set(row.key, row.value);
+						resolve();
+					}
+				},
 			}),
 		}),
-	},
-}));
+	};
+	// pg_advisory_xact_lock: held from `execute` to the end of the transaction.
+	let lockTail = Promise.resolve();
+	return {
+		db: {
+			...api,
+			transaction: async <T>(
+				fn: (tx: typeof api & { execute: () => Promise<void> }) => Promise<T>,
+			) => {
+				let release = () => {};
+				const tx = {
+					...api,
+					execute: async () => {
+						state.locks += 1;
+						const previous = lockTail;
+						lockTail = new Promise<void>((resolve) => {
+							release = resolve;
+						});
+						await previous;
+					},
+				};
+				try {
+					return await fn(tx);
+				} finally {
+					release();
+				}
+			},
+		},
+	};
+});
 vi.mock("#/server/services/audit.ts", () => ({
 	auditOrRefuse: async (event: { action: string; meta?: unknown }) => {
 		if (state.auditFails) throw new Error("audit insert failed");
@@ -100,6 +139,8 @@ beforeEach(() => {
 	state.rows.clear();
 	state.audits = [];
 	state.auditFails = false;
+	state.locks = 0;
+	vi.spyOn(console, "error").mockImplementation(() => {});
 });
 
 describe("keyring", () => {
@@ -166,6 +207,99 @@ describe("keyring", () => {
 		await expect(
 			backupKeyFor({ encryption: "aes-999", keyId: current.id }),
 		).rejects.toMatchObject({ code: "BACKUP_ENCRYPTION_UNKNOWN" });
+	});
+
+	it("creates one key when boots race (advisory lock, pointer in the same transaction)", async () => {
+		const results = await Promise.all(
+			Array.from({ length: 5 }, () => ensureBackupKey()),
+		);
+		expect(new Set(results.map((key) => key.id)).size).toBe(1);
+		expect(
+			[...state.rows.keys()].filter(
+				(key) => key !== "backup.archiveKeys.current",
+			),
+		).toEqual([`backup.archiveKeys.${results[0].id}`]);
+		expect(state.locks).toBeGreaterThan(0);
+		// Later calls take the fast path: no lock, same key.
+		state.locks = 0;
+		expect((await ensureBackupKey()).id).toBe(results[0].id);
+		expect(state.locks).toBe(0);
+	});
+
+	it("refuses a dangling current pointer without storing anything", async () => {
+		const other = await ensureBackupKey();
+		state.rows.set("backup.archiveKeys.current", { plain: "0123456789abcdef" });
+		const before = new Map(state.rows);
+		await expect(ensureBackupKey()).rejects.toMatchObject({
+			code: "BACKUP_KEY_CURRENT_MISSING",
+			params: { keyId: "0123456789abcdef" },
+		});
+		await expect(ensureBackupKey()).rejects.toMatchObject({
+			code: "BACKUP_KEY_CURRENT_MISSING",
+		});
+		expect(state.rows).toEqual(before);
+		// A pointer value that is not an id string names nothing either.
+		state.rows.set("backup.archiveKeys.current", { plain: 42 });
+		await expect(ensureBackupKey()).rejects.toMatchObject({
+			code: "BACKUP_KEY_CURRENT_MISSING",
+			params: { keyId: "?" },
+		});
+		// Importing the named key's kit fixes it; other keys still decrypt.
+		const lost = generateBackupKey();
+		state.rows.set("backup.archiveKeys.current", { plain: backupKeyId(lost) });
+		await expect(
+			backupKeyFor({ encryption: SCHEME, keyId: other.id }),
+		).resolves.toMatchObject({ key: other.key });
+		await importBackupKey(admin, { key: lost });
+		expect(await ensureBackupKey()).toMatchObject({
+			id: backupKeyId(lost),
+			key: lost,
+		});
+	});
+
+	it("skips an unreadable row (logged by name only) and keeps the others", async () => {
+		const good = await ensureBackupKey();
+		const secret = "plaintext-that-must-not-leak";
+		state.rows.set("backup.archiveKeys.aaaaaaaaaaaaaaaa", {
+			encrypted: encrypt(secret),
+		});
+		state.rows.set("backup.archiveKeys.bbbbbbbbbbbbbbbb", { plain: "x" });
+		state.rows.set("backup.archiveKeys.cccccccccccccccc", {
+			encrypted: "not-a-ciphertext",
+		});
+		state.rows.set("backup.archiveKeys.dddddddddddddddd", {
+			encrypted: encrypt(JSON.stringify({ key: "short" })),
+		});
+		expect((await listBackupKeys()).map((key) => key.id)).toEqual([good.id]);
+		expect((await ensureBackupKey()).id).toBe(good.id);
+		await expect(
+			backupKeyFor({ encryption: SCHEME, keyId: good.id }),
+		).resolves.toMatchObject({ key: good.key });
+		// Only the missing key fails.
+		await expect(
+			backupKeyFor({ encryption: SCHEME, keyId: "aaaaaaaaaaaaaaaa" }),
+		).rejects.toMatchObject({ code: "BACKUP_KEY_UNKNOWN" });
+		const logged = vi.mocked(console.error).mock.calls.flat().join(" ");
+		expect(logged).toContain("backup.archiveKeys.aaaaaaaaaaaaaaaa");
+		expect(logged).not.toContain(secret);
+		expect(logged).not.toContain(good.key);
+	});
+
+	it("lists a migrated legacy key once", async () => {
+		const legacy = generateBackupKey();
+		state.rows.set(LEGACY_KEY_SETTING, {
+			encrypted: encrypt(JSON.stringify({ key: legacy, createdAt: "x" })),
+		});
+		await ensureBackupKey();
+		const keys = await listBackupKeys();
+		expect(keys).toHaveLength(1);
+		expect(keys[0]).toMatchObject({
+			id: backupKeyId(legacy),
+			source: "legacy",
+		});
+		expect((await backupKeyStatus(admin)).keys).toEqual([
+			expect.objectContaining({ keyId: backupKeyId(legacy), current: true }),
+		]);
 	});
 
 	it("ignores a row whose name does not match its key's id", async () => {

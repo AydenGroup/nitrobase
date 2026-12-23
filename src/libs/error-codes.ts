@@ -594,6 +594,8 @@ export interface ErrorParamsMap
 	BACKUP_DISK_SPACE_PACK: { needed: CodedValue; free: CodedValue };
 	BACKUP_TOOLS_NO_OPENSSL: { image: string };
 	BACKUP_KEY_INVALID: Record<never, never>;
+	BACKUP_KEY_CURRENT_MISSING: { keyId: string };
+	BACKUP_KEY_UNAVAILABLE: Record<never, never>;
 	BACKUP_SPACE_MEASURE_FAILED: { detail: string };
 	DISK_SPACE_UNREADABLE: Record<never, never>;
 	DISK_SPACE_READ_FAILED: { detail: string };
@@ -2493,6 +2495,12 @@ export const errorCodes = {
 	}),
 	BACKUP_KEY_INVALID: msg({
 		id: "A backup key is 64 hexadecimal characters (as shown in the recovery kit).",
+	}),
+	BACKUP_KEY_CURRENT_MISSING: msg({
+		id: "The current backup key {keyId} is missing from the keyring (the panel database was edited or only partly restored). Nothing was stopped. Import that key from its recovery kit (Backups → Backup encryption), then back up again. If that key is lost for good, delete the setting backup.archiveKeys.current and a new key will be created.",
+	}),
+	BACKUP_KEY_UNAVAILABLE: msg({
+		id: "Could not read the instance backup key from the panel database. Nothing was stopped; try again (the panel log has the details).",
 	}),
 	BACKUP_SPACE_MEASURE_FAILED: msg({
 		id: "Could not measure the size of the data to back up.",

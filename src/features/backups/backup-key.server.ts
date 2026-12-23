@@ -1,4 +1,4 @@
-import { eq, like } from "drizzle-orm";
+import { eq, like, sql } from "drizzle-orm";
 import { db } from "#/db/index.ts";
 import { settings } from "#/db/schema/settings.ts";
 import type { Actor } from "#/features/auth/access.ts";
@@ -35,6 +35,9 @@ import type { BackupKeyStatus, RecoveryKit } from "./schema";
  * (`importBackupKey`); an import never changes the current key.
  *
  * Read as a legacy entry: `backup.archiveKey` (one key, the first format).
+ *
+ * An unreadable row (bad shape, wrong ENCRYPTION_KEY, malformed key) is
+ * skipped and logged by name only: it never takes the other keys down.
  */
 const KEY_PREFIX = "backup.archiveKeys.";
 const CURRENT_SETTING = `${KEY_PREFIX}current`;
@@ -43,6 +46,12 @@ const KIT_SETTING = "backup.recoveryKit";
 export const LEGACY_KEY_SETTING = "backup.archiveKey";
 
 const keySetting = (id: string) => `${KEY_PREFIX}${id}`;
+
+/** pg_advisory_xact_lock key around creating the current key. */
+export const BACKUP_KEYRING_LOCK_KEY = 4_242_002;
+
+/** `db` or a transaction. */
+type Queryable = Pick<typeof db, "select" | "insert">;
 
 interface StoredKey {
 	key: string;
@@ -63,8 +72,14 @@ function decodeKey(value: unknown, source: BackupKey["source"]): BackupKey {
 	if (typeof stored?.encrypted !== "string") {
 		throw internalError("backup key setting is not encrypted");
 	}
-	const parsed = JSON.parse(decrypt(stored.encrypted)) as Partial<StoredKey>;
-	if (!isBackupKey(parsed.key)) {
+	let parsed: Partial<StoredKey>;
+	try {
+		parsed = JSON.parse(decrypt(stored.encrypted)) as Partial<StoredKey>;
+	} catch {
+		// Never the cause: a parse error may quote the decrypted text.
+		throw internalError("stored backup key is malformed");
+	}
+	if (!isBackupKey(parsed?.key)) {
 		throw internalError("stored backup key is malformed");
 	}
 	return {
@@ -75,8 +90,25 @@ function decodeKey(value: unknown, source: BackupKey["source"]): BackupKey {
 	};
 }
 
-async function readSetting(key: string): Promise<unknown | undefined> {
-	const [row] = await db
+/** A row's key, or null (logged by setting name only) when unreadable. */
+function readableKey(
+	name: string,
+	value: unknown,
+	source: BackupKey["source"],
+): BackupKey | null {
+	try {
+		return decodeKey(value, source);
+	} catch {
+		console.error(`[backups] skipped unreadable backup key setting ${name}`);
+		return null;
+	}
+}
+
+async function readSetting(
+	key: string,
+	q: Queryable = db,
+): Promise<unknown | undefined> {
+	const [row] = await q
 		.select({ value: settings.value })
 		.from(settings)
 		.where(eq(settings.key, key))
@@ -84,37 +116,53 @@ async function readSetting(key: string): Promise<unknown | undefined> {
 	return row?.value;
 }
 
-async function currentKeyId(): Promise<string | null> {
-	const value = (await readSetting(CURRENT_SETTING)) as
+/**
+ * The current-key pointer: none (no row yet), or the id it names (a
+ * value that is not an id string names nothing).
+ */
+async function readPointer(
+	q: Queryable = db,
+): Promise<{ exists: false } | { exists: true; keyId: string | null }> {
+	const value = (await readSetting(CURRENT_SETTING, q)) as
 		| { plain?: unknown }
 		| undefined;
-	return typeof value?.plain === "string" ? value.plain : null;
+	if (value === undefined) return { exists: false };
+	return {
+		exists: true,
+		keyId: typeof value?.plain === "string" ? value.plain : null,
+	};
 }
 
-/** Every key of the keyring (legacy single-key row included). */
-export async function listBackupKeys(): Promise<BackupKey[]> {
-	const rows = await db
+async function currentKeyId(): Promise<string | null> {
+	const pointer = await readPointer();
+	return pointer.exists ? pointer.keyId : null;
+}
+
+/** Every readable key of the keyring (legacy single-key row included). */
+export async function listBackupKeys(q: Queryable = db): Promise<BackupKey[]> {
+	const rows = await q
 		.select({ key: settings.key, value: settings.value })
 		.from(settings)
 		.where(like(settings.key, `${KEY_PREFIX}%`));
-	const keys = rows
-		.filter((row) => row.key !== CURRENT_SETTING)
-		.map((row) => ({ row, key: decodeKey(row.value, "generated") }))
+	const keys: BackupKey[] = [];
+	for (const row of rows) {
+		if (row.key === CURRENT_SETTING) continue;
+		const key = readableKey(row.key, row.value, "generated");
 		// A row is named after its key's id: anything else is ignored.
-		.filter(({ row, key }) => row.key === keySetting(key.id))
-		.map(({ key }) => key);
-	const legacy = await readSetting(LEGACY_KEY_SETTING);
+		if (key && row.key === keySetting(key.id)) keys.push(key);
+	}
+	const legacy = await readSetting(LEGACY_KEY_SETTING, q);
 	if (legacy !== undefined) {
-		const key = decodeKey(legacy, "legacy");
-		if (!keys.some((item) => item.id === key.id)) keys.push(key);
+		const key = readableKey(LEGACY_KEY_SETTING, legacy, "legacy");
+		if (key && !keys.some((item) => item.id === key.id)) keys.push(key);
 	}
 	return keys;
 }
 
 /** Store a key once (never overwrites an existing entry). */
-async function storeKey(entry: StoredKey): Promise<string> {
+async function storeKey(entry: StoredKey, q: Queryable = db): Promise<string> {
 	const id = backupKeyId(entry.key);
-	await db
+	await q
 		.insert(settings)
 		.values({
 			key: keySetting(id),
@@ -125,38 +173,55 @@ async function storeKey(entry: StoredKey): Promise<string> {
 	return id;
 }
 
+/** The key a pointer names, or the coded refusal of a dangling one. */
+function pointedKey(keys: BackupKey[], keyId: string | null): BackupKey {
+	const current = keys.find((key) => key.id === keyId);
+	if (!current) {
+		throw new AppError("BACKUP_KEY_CURRENT_MISSING", { keyId: keyId ?? "?" });
+	}
+	return current;
+}
+
 /**
  * The current backup key, created when there is none (idempotent; the
- * legacy single key becomes the current one). Concurrent callers agree:
- * entries and the pointer are inserted once, then read back. Called at
- * boot, before a self-backup and before an app backup stops anything.
+ * legacy single key becomes the current one). Called at boot, when
+ * background work starts, before a self-backup and before an app backup
+ * stops anything.
+ *
+ * A key is created only while no pointer row exists, under an advisory
+ * lock in one transaction with the pointer: concurrent boots create one
+ * key, never orphans. A pointer that names no readable key (a manual
+ * edit, a partial restore) is refused (BACKUP_KEY_CURRENT_MISSING)
+ * rather than repaired: generating would add a key nobody holds a kit
+ * for, and repointing to another key would silently change which key
+ * new archives use. Importing the named key's kit fixes it.
  */
 export async function ensureBackupKey(): Promise<BackupKey> {
-	const keys = await listBackupKeys();
-	const pointer = await currentKeyId();
-	const current = keys.find((key) => key.id === pointer);
-	if (current) return current;
-	const legacy = keys.find((key) => key.source === "legacy");
-	const entry: StoredKey = legacy
-		? { key: legacy.key, createdAt: legacy.createdAt, source: "legacy" }
-		: {
-				key: generateBackupKey(),
-				createdAt: new Date().toISOString(),
-				source: "generated",
-			};
-	const id = await storeKey(entry);
-	await db
-		.insert(settings)
-		.values({
+	const pointer = await readPointer();
+	if (pointer.exists) return pointedKey(await listBackupKeys(), pointer.keyId);
+	return db.transaction(async (tx) => {
+		await tx.execute(
+			sql`select pg_advisory_xact_lock(${BACKUP_KEYRING_LOCK_KEY})`,
+		);
+		const keys = await listBackupKeys(tx);
+		const again = await readPointer(tx);
+		if (again.exists) return pointedKey(keys, again.keyId);
+		const legacy = keys.find((key) => key.source === "legacy");
+		const entry: StoredKey = legacy
+			? { key: legacy.key, createdAt: legacy.createdAt, source: "legacy" }
+			: {
+					key: generateBackupKey(),
+					createdAt: new Date().toISOString(),
+					source: "generated",
+				};
+		const id = await storeKey(entry, tx);
+		await tx.insert(settings).values({
 			key: CURRENT_SETTING,
 			value: { plain: id },
 			updatedAt: new Date(),
-		})
-		.onConflictDoNothing({ target: settings.key });
-	const chosen = await currentKeyId();
-	const stored = (await listBackupKeys()).find((key) => key.id === chosen);
-	if (!stored) throw internalError("backup key was not stored");
-	return stored;
+		});
+		return pointedKey(await listBackupKeys(tx), id);
+	});
 }
 
 /**

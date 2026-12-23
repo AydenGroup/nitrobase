@@ -1,6 +1,5 @@
 import { definePlugin } from "nitro";
 import { getConfig } from "#/config/server.ts";
-import { ensureBackupKey } from "#/features/backups/backup-key.server.ts";
 import { stopMonitoring } from "#/features/monitoring/service.server.ts";
 import { checkInstanceIdentity } from "#/features/settings/instance-identity.server.ts";
 import { setupTokens } from "#/features/setup/setup-token.server.ts";
@@ -32,11 +31,6 @@ export default definePlugin((nitroApp) => {
 						console.error("[startup] setup token check failed", error),
 					);
 				if (!paused) {
-					// The archive key exists before any app backup needs it,
-					// so the next self-backup already carries it.
-					void ensureBackupKey().catch((error) =>
-						console.error("[startup] backup key check failed", error),
-					);
 					startBackgroundWork();
 				}
 			})
