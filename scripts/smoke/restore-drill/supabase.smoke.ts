@@ -241,10 +241,10 @@ INSERT INTO public.drill_child VALUES (3, 'c');
 
 		// Encrypted by default: openssl's salted format on the destination,
 		// scheme and key id on the row, member sizes recorded.
-		const { getOrCreateBackupKey } = await import(
+		const { ensureBackupKey } = await import(
 			"#/features/backups/backup-key.server.ts"
 		);
-		const backupKey = await getOrCreateBackupKey();
+		const backupKey = await ensureBackupKey();
 		expect(stored).toMatchObject({
 			encryption: "aes-256-cbc-pbkdf2-v1",
 			keyId: backupKey.id,

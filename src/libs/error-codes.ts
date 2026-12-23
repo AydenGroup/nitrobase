@@ -591,6 +591,9 @@ export interface ErrorParamsMap
 	BACKUP_SIZE_FAILED: { detail: string };
 	BACKUP_PACK_FAILED: { detail: string };
 	BACKUP_DISK_SPACE: { needed: CodedValue; free: CodedValue };
+	BACKUP_DISK_SPACE_PACK: { needed: CodedValue; free: CodedValue };
+	BACKUP_TOOLS_NO_OPENSSL: { image: string };
+	BACKUP_KEY_INVALID: Record<never, never>;
 	BACKUP_SPACE_MEASURE_FAILED: { detail: string };
 	DISK_SPACE_UNREADABLE: Record<never, never>;
 	DISK_SPACE_READ_FAILED: { detail: string };
@@ -2482,6 +2485,15 @@ export const errorCodes = {
 	BACKUP_DISK_SPACE: msg({
 		id: "Not enough free disk space on the server for this backup: about {needed} needed, {free} free. Nothing was stopped. Free some space (or move the app), then back it up again.",
 	}),
+	BACKUP_DISK_SPACE_PACK: msg({
+		id: "Not enough free disk space on the server to pack this backup: about {needed} needed, {free} free. Nothing was uploaded; the services the backup stopped were started again. Free some space (or move the app), then back it up again.",
+	}),
+	BACKUP_TOOLS_NO_OPENSSL: msg({
+		id: "The backup tools image {image} has no openssl, which encrypted backups need. Set BACKUP_TOOLS_IMAGE to a current tag (or remove the setting to use the default) so that servers build it again.",
+	}),
+	BACKUP_KEY_INVALID: msg({
+		id: "A backup key is 64 hexadecimal characters (as shown in the recovery kit).",
+	}),
 	BACKUP_SPACE_MEASURE_FAILED: msg({
 		id: "Could not measure the size of the data to back up.",
 	}),
@@ -2492,7 +2504,7 @@ export const errorCodes = {
 		id: "Could not check the free disk space of the server.",
 	}),
 	BACKUP_KEY_UNKNOWN: msg({
-		id: "This backup is encrypted with backup key {keyId}, which this instance does not have. Restore the instance's database (self-backup) that holds it, or decrypt the archive by hand with that key.",
+		id: "This backup is encrypted with backup key {keyId}, which this instance's keyring does not hold. Import that key from its recovery kit (Backups → Backup encryption), then try again.",
 	}),
 	BACKUP_ENCRYPTION_UNKNOWN: msg({
 		id: "This backup uses the encryption scheme {scheme}, which this version cannot read.",

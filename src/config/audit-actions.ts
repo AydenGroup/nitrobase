@@ -243,6 +243,10 @@ export const auditActions = {
 		"backups",
 		msg({ id: "Backup encryption key revealed (recovery kit)" }),
 	),
+	"backup.key.import": a(
+		"backups",
+		msg({ id: "Backup encryption key imported (recovery kit)" }),
+	),
 
 	// Settings
 	"settings.update": a("settings", msg({ id: "Setting changed" })),

@@ -217,5 +217,31 @@ export interface RecoveryKit {
 	cipher: string;
 	digest: string;
 	iterations: number;
-	commands: { setKey: string; decrypt: string; list: string; extract: string };
+	commands: {
+		checksum: string;
+		checksumMac: string;
+		setKey: string;
+		decrypt: string;
+		list: string;
+		extract: string;
+	};
 }
+
+/** The instance backup keyring as admins see it (no key material). */
+export interface BackupKeyStatus {
+	/** Key new archives use (null: none yet). */
+	keyId: string | null;
+	createdAt: string | null;
+	/** The recovery kit of the current key was revealed at least once. */
+	kitSaved: boolean;
+	keys: {
+		keyId: string;
+		createdAt: string;
+		source: "generated" | "imported" | "legacy";
+		current: boolean;
+	}[];
+}
+
+export const ImportBackupKeySchema = z.object({
+	key: z.string().trim().max(200),
+});

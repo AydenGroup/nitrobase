@@ -135,16 +135,27 @@ export function keyInput(key: string): string {
 /**
  * Commands that decrypt and unpack a downloaded archive with stock tools
  * (recovery kit, README). The key goes in the NITROBASE_BACKUP_KEY
- * environment variable, never on the command line.
+ * environment variable, never on the command line. Needs `-pbkdf2`/`-iter`:
+ * OpenSSL 1.1.1+ or LibreSSL 3.x (macOS's /usr/bin/openssl, LibreSSL
+ * 3.3.6, decrypts these archives; checked).
  */
 export function recoveryCommands(
 	id: ArchiveEncryptionId,
 	file = `backup${archiveExtension(id)}`,
-): { setKey: string; decrypt: string; list: string; extract: string } {
+): {
+	checksum: string;
+	checksumMac: string;
+	setKey: string;
+	decrypt: string;
+	list: string;
+	extract: string;
+} {
 	const plain = file.endsWith(ARCHIVE_ENCRYPTION_SCHEMES[id].extension)
 		? file.slice(0, -ARCHIVE_ENCRYPTION_SCHEMES[id].extension.length)
 		: `${file}.tar.zst`;
 	return {
+		checksum: `sha256sum ${file}`,
+		checksumMac: `shasum -a 256 ${file}`,
 		setKey: `read -rs ${BACKUP_KEY_ENV} && export ${BACKUP_KEY_ENV}`,
 		decrypt: `openssl enc -d ${opensslArgs(id)} -in ${file} -out ${plain}`,
 		list: `zstd -dc ${plain} | tar -tvf -`,

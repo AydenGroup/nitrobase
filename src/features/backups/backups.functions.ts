@@ -3,7 +3,11 @@ import { z } from "zod";
 import { requirePermission } from "#/features/auth/permissionMiddleware";
 import { schedulerClock } from "#/libs/cron.ts";
 import { i18nMiddleware } from "#/libs/i18n.ts";
-import { backupKeyStatus, revealRecoveryKit } from "./backup-key.server";
+import {
+	backupKeyStatus,
+	importBackupKey,
+	revealRecoveryKit,
+} from "./backup-key.server";
 import { deleteBackup, listBackups } from "./backups.server";
 import {
 	createDestination,
@@ -33,6 +37,7 @@ import {
 	DestinationIdSchema,
 	DestinationInputSchema,
 	DrillListSchema,
+	ImportBackupKeySchema,
 	PanelPolicyInputSchema,
 	PolicyInputSchema,
 	RestoreSchema,
@@ -193,6 +198,12 @@ export const getBackupKeyStatusFn = createServerFn({ method: "GET" })
 export const revealRecoveryKitFn = createServerFn({ method: "POST" })
 	.middleware([requirePermission("instance.manage")])
 	.handler(async ({ context }) => revealRecoveryKit(context.actor));
+
+/** Add a key from a recovery kit to the keyring (never replaces the current). */
+export const importBackupKeyFn = createServerFn({ method: "POST" })
+	.validator((data: unknown) => ImportBackupKeySchema.parse(data))
+	.middleware([requirePermission("instance.manage")])
+	.handler(async ({ context, data }) => importBackupKey(context.actor, data));
 
 // Nitrobase self-backup
 

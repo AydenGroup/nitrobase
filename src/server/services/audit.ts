@@ -23,13 +23,8 @@ export interface AuditEvent {
 	request?: RequestInfo;
 }
 
-/**
- * Record a security-relevant action in `audit_events` (fire and forget: a
- * failed write is logged, never fails the action). Actions mapped to a
- * notification event in the registry also emit it. Actions taken with an
- * API token carry the token id in `meta` (and the channel: api or mcp).
- */
-export function audit(event: AuditEvent): void {
+/** Row values and notification of an audit event. */
+function auditEntry(event: AuditEvent) {
 	const info = event.request ?? currentRequestInfo();
 	const userId = event.userId ?? event.actor?.userId ?? null;
 	const teamId =
@@ -47,32 +42,58 @@ export function audit(event: AuditEvent): void {
 	const meta = redactAuditMeta(
 		Object.keys(via).length ? { ...event.meta, ...via } : event.meta,
 	);
+	const values = {
+		userId,
+		teamId,
+		action: event.action,
+		targetType: event.targetType ?? null,
+		targetId: event.targetId ?? null,
+		ip: info.ip,
+		userAgent: info.userAgent,
+		meta,
+	};
+	const notify = () => {
+		const id = (auditActions[event.action] as { event?: string }).event;
+		if (id && (userId || teamId)) {
+			emitEvent({
+				id,
+				teamId,
+				userId,
+				subject: `${event.action}:${event.targetId ?? ""}`,
+				params: {
+					action: event.action,
+					ip: info.ip ?? "?",
+				},
+			});
+		}
+	};
+	return { values, notify };
+}
+
+/**
+ * Record a security-relevant action in `audit_events` (fire and forget: a
+ * failed write is logged, never fails the action). Actions mapped to a
+ * notification event in the registry also emit it. Actions taken with an
+ * API token carry the token id in `meta` (and the channel: api or mcp).
+ */
+export function audit(event: AuditEvent): void {
+	const { values, notify } = auditEntry(event);
 	void db
 		.insert(auditEvents)
-		.values({
-			userId,
-			teamId,
-			action: event.action,
-			targetType: event.targetType ?? null,
-			targetId: event.targetId ?? null,
-			ip: info.ip,
-			userAgent: info.userAgent,
-			meta,
-		})
+		.values(values)
 		.catch((error) => {
 			console.error("[audit] write failed", event.action, error);
 		});
-	const notify = (auditActions[event.action] as { event?: string }).event;
-	if (notify && (userId || teamId)) {
-		emitEvent({
-			id: notify,
-			teamId,
-			userId,
-			subject: `${event.action}:${event.targetId ?? ""}`,
-			params: {
-				action: event.action,
-				ip: info.ip ?? "?",
-			},
-		});
-	}
+	notify();
+}
+
+/**
+ * `audit`, awaited: for actions that must not happen unrecorded (revealing
+ * or importing a backup key). Throws when the row cannot be written; the
+ * caller does the action only after this resolves.
+ */
+export async function auditOrRefuse(event: AuditEvent): Promise<void> {
+	const { values, notify } = auditEntry(event);
+	await db.insert(auditEvents).values(values);
+	notify();
 }

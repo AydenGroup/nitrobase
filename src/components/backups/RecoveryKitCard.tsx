@@ -1,5 +1,14 @@
 import { useLingui } from "@lingui/react";
-import { Alert, Button, Group, Stack, Text } from "@mantine/core";
+import {
+	Alert,
+	Badge,
+	Button,
+	Group,
+	PasswordInput,
+	Stack,
+	Table,
+	Text,
+} from "@mantine/core";
 import { modals } from "@mantine/modals";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, KeyRound } from "lucide-react";
@@ -8,7 +17,10 @@ import { CopyField } from "#/components/ui/CopyField";
 import { SectionCard } from "#/components/ui/SectionCard";
 import { useAppMutation } from "#/components/ui/useAppMutation";
 import { APP_NAME } from "#/config/shared.ts";
-import { revealRecoveryKitFn } from "#/features/backups/backups.functions.ts";
+import {
+	importBackupKeyFn,
+	revealRecoveryKitFn,
+} from "#/features/backups/backups.functions.ts";
 import { backupKeyStatusQueryOptions } from "#/features/backups/backups.query.ts";
 import type { RecoveryKit } from "#/features/backups/schema.ts";
 import { formatDate } from "#/libs/intl.ts";
@@ -32,6 +44,31 @@ export const RecoveryKitCard: React.FC = () => {
 			});
 		},
 	});
+	const [importKey, setImportKey] = useState("");
+	const importing = useAppMutation({
+		mutationFn: async (key: string) =>
+			await importBackupKeyFn({ data: { key } }),
+		field: "key",
+		success: (data) =>
+			data.added
+				? i18n._("Backup key {keyId} added to the keyring", {
+						keyId: data.keyId,
+					})
+				: i18n._("Backup key {keyId} is already in the keyring", {
+						keyId: data.keyId,
+					}),
+		onSuccess: () => {
+			setImportKey("");
+			queryClient.invalidateQueries({
+				queryKey: backupKeyStatusQueryOptions.queryKey,
+			});
+		},
+	});
+	const sourceLabel = {
+		generated: i18n._("generated here"),
+		imported: i18n._("imported"),
+		legacy: i18n._("generated here"),
+	} as const;
 	const confirmReveal = () =>
 		modals.openConfirmModal({
 			title: i18n._("Reveal the backup key?"),
@@ -63,16 +100,21 @@ export const RecoveryKitCard: React.FC = () => {
 				},
 			),
 			"",
+			i18n._(
+				"Needs openssl with -pbkdf2 (OpenSSL 1.1.1 or later, or LibreSSL 3: the openssl that ships with macOS works), zstd and tar.",
+			),
+			"",
+			i18n._(
+				"0. Check the archive's sha256 against the checksum shown in Backups (macOS: the second command):",
+			),
+			`   ${value.commands.checksum}`,
+			`   ${value.commands.checksumMac}`,
 			i18n._("1. Put the key in the environment (paste it, nothing is shown):"),
 			`   ${value.commands.setKey}`,
 			i18n._("2. Decrypt the downloaded archive:"),
 			`   ${value.commands.decrypt}`,
 			i18n._("3. Unpack it:"),
 			`   ${value.commands.extract}`,
-			"",
-			i18n._(
-				"Compare the archive's sha256 with the checksum shown in Backups before decrypting.",
-			),
 			"",
 		].join("\n");
 
@@ -106,6 +148,14 @@ export const RecoveryKitCard: React.FC = () => {
 			}
 		>
 			<Stack gap="sm">
+				{status.data?.keyId && !status.data.kitSaved && (
+					<Alert color="yellow" variant="light">
+						{i18n._(
+							"The recovery kit of the current backup key was never revealed. Reveal it once and keep it away from this server: with the {appName} backup and ENCRYPTION_KEY, it is the only way to read encrypted archives if this database is lost.",
+							{ appName: APP_NAME },
+						)}
+					</Alert>
+				)}
 				<Text size="sm" c="dimmed">
 					{status.data?.keyId
 						? i18n._("Backup key {keyId}, created {date}.", {
@@ -117,7 +167,7 @@ export const RecoveryKitCard: React.FC = () => {
 									: "—",
 							})
 						: i18n._(
-								"No backup key yet: it is created with the first encrypted backup (or when you reveal the recovery kit).",
+								"No backup key yet: it is created when the panel starts (or when you reveal the recovery kit).",
 							)}
 				</Text>
 				{kit && (
@@ -138,12 +188,13 @@ export const RecoveryKitCard: React.FC = () => {
 						</Text>
 						<Text size="xs" c="dimmed">
 							{i18n._(
-								"In bash or zsh, with openssl, zstd and tar. The first command reads the key without showing it; it never goes on a command line.",
+								"In bash or zsh, with openssl (1.1.1 or later, or LibreSSL 3: the one that ships with macOS works), zstd and tar. Check the sha256 first (macOS: shasum -a 256). The key is read without being shown; it never goes on a command line.",
 							)}
 						</Text>
 						<CopyField
 							block
 							value={[
+								kit.commands.checksum,
 								kit.commands.setKey,
 								kit.commands.decrypt,
 								kit.commands.extract,
@@ -164,6 +215,59 @@ export const RecoveryKitCard: React.FC = () => {
 						</Group>
 					</Stack>
 				)}
+				{(status.data?.keys.length ?? 0) > 1 && (
+					<Table fz="sm" verticalSpacing={4}>
+						<Table.Tbody>
+							{status.data?.keys.map((key) => (
+								<Table.Tr key={key.keyId}>
+									<Table.Td ff="monospace">{key.keyId}</Table.Td>
+									<Table.Td>{sourceLabel[key.source]}</Table.Td>
+									<Table.Td>
+										{key.current && (
+											<Badge size="xs" variant="light">
+												{i18n._("current")}
+											</Badge>
+										)}
+									</Table.Td>
+								</Table.Tr>
+							))}
+						</Table.Tbody>
+					</Table>
+				)}
+				<Stack gap={4}>
+					<Text size="sm" fw={600}>
+						{i18n._("Import a key from a recovery kit")}
+					</Text>
+					<Text size="xs" c="dimmed">
+						{i18n._(
+							"Archives encrypted with another key (another instance's, or from before a lost database) restore here once their key is in the keyring. Importing never replaces the key new backups use. Recorded in the audit log.",
+						)}
+					</Text>
+					<Group align="flex-start" gap="xs" wrap="nowrap">
+						<PasswordInput
+							style={{ flex: 1 }}
+							size="xs"
+							placeholder={i18n._("64 hexadecimal characters")}
+							aria-label={i18n._("Backup key to import")}
+							value={importKey}
+							onChange={(event) => {
+								setImportKey(event.currentTarget.value);
+								importing.clearFieldError();
+							}}
+							error={importing.fieldError()}
+							autoComplete="off"
+						/>
+						<Button
+							size="xs"
+							variant="default"
+							disabled={!importKey.trim()}
+							loading={importing.isPending}
+							onClick={() => importing.mutate(importKey)}
+						>
+							{i18n._("Import key")}
+						</Button>
+					</Group>
+				</Stack>
 			</Stack>
 		</SectionCard>
 	);

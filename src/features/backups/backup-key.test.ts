@@ -1,9 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
- * The instance backup key: generated once, stored encrypted with
- * ENCRYPTION_KEY in a shape the key rotation re-encrypts (archives stay
- * readable after a rotation), revealed only to instance admins, audited.
+ * The instance backup keyring: the current key is generated once (boot),
+ * every key is stored encrypted with ENCRYPTION_KEY in a shape the key
+ * rotation re-encrypts (archives stay readable after a rotation), entries
+ * are never overwritten, the first single-key row still counts, old keys
+ * are imported from a recovery kit (id derived from the key, never the
+ * current one replaced), and reveal/import happen only once audited.
  */
 
 vi.mock("@lingui/core/macro", () => ({
@@ -14,45 +17,71 @@ const OLD = "old-encryption-key-0123456789abcdef0123";
 const NEW = "new-encryption-key-0123456789abcdef0123";
 const state = vi.hoisted(() => ({
 	rows: new Map<string, unknown>(),
-	inserts: 0,
 	audits: [] as { action: string; meta?: unknown }[],
+	auditFails: false,
 }));
+
+vi.mock("drizzle-orm", async (importOriginal) => ({
+	...(await importOriginal<typeof import("drizzle-orm")>()),
+	eq: (_column: unknown, value: string) => ({ op: "eq", value }),
+	like: (_column: unknown, value: string) => ({ op: "like", value }),
+}));
+
+function matching(condition: { op: string; value: string }) {
+	return [...state.rows.entries()]
+		.filter(([key]) =>
+			condition.op === "eq"
+				? key === condition.value
+				: key.startsWith(condition.value.replace(/%$/, "")),
+		)
+		.map(([key, value]) => ({ key, value }));
+}
 
 vi.mock("#/db/index.ts", () => ({
 	db: {
 		select: () => ({
 			from: () => ({
-				where: () => ({
-					limit: async () =>
-						[...state.rows.entries()].map(([key, value]) => ({ key, value })),
-				}),
+				where: (condition: { op: string; value: string }) =>
+					Object.assign(Promise.resolve(matching(condition)), {
+						limit: async () => matching(condition).slice(0, 1),
+					}),
 			}),
 		}),
 		insert: () => ({
 			values: (row: { key: string; value: unknown }) => ({
 				onConflictDoNothing: async () => {
-					state.inserts += 1;
 					if (!state.rows.has(row.key)) state.rows.set(row.key, row.value);
+				},
+				onConflictDoUpdate: async () => {
+					state.rows.set(row.key, row.value);
 				},
 			}),
 		}),
 	},
 }));
 vi.mock("#/server/services/audit.ts", () => ({
-	audit: (event: { action: string; meta?: unknown }) => {
+	auditOrRefuse: async (event: { action: string; meta?: unknown }) => {
+		if (state.auditFails) throw new Error("audit insert failed");
 		state.audits.push(event);
 	},
 }));
 
 const {
-	BACKUP_KEY_SETTING,
 	backupKeyFor,
-	getOrCreateBackupKey,
+	backupKeyStatus,
+	ensureBackupKey,
+	importBackupKey,
+	LEGACY_KEY_SETTING,
+	listBackupKeys,
 	revealRecoveryKit,
 } = await import("./backup-key.server");
 const { encryptedColumns } = await import("#/db/encrypted-columns.ts");
 const { settings } = await import("#/db/schema/settings.ts");
 const { reencryptJsonField } = await import("#/db/reencrypt.ts");
+const { backupKeyId, generateBackupKey } = await import(
+	"#/server/services/backup/encryption.ts"
+);
+const { encrypt } = await import("#/utils/crypto.ts");
 
 const actor = (permissions: string[]) =>
 	({
@@ -63,59 +92,135 @@ const actor = (permissions: string[]) =>
 		instanceAdmin: permissions.includes("instance.manage"),
 		via: "session",
 	}) as never;
+const admin = actor(["instance.manage"]);
+const SCHEME = "aes-256-cbc-pbkdf2-v1";
 
 beforeEach(() => {
 	vi.stubEnv("ENCRYPTION_KEY", OLD);
 	state.rows.clear();
-	state.inserts = 0;
 	state.audits = [];
+	state.auditFails = false;
 });
 
-describe("instance backup key", () => {
-	it("is generated once and stored encrypted, never in clear", async () => {
-		const first = await getOrCreateBackupKey();
-		const again = await getOrCreateBackupKey();
+describe("keyring", () => {
+	it("generates the current key once, stored encrypted, never in clear", async () => {
+		const first = await ensureBackupKey();
+		const again = await ensureBackupKey();
 		expect(again).toEqual(first);
-		expect(state.inserts).toBe(1);
-		const stored = state.rows.get(BACKUP_KEY_SETTING) as Record<string, string>;
-		expect(Object.keys(stored)).toEqual(["encrypted"]);
-		expect(JSON.stringify(stored)).not.toContain(first.key);
+		expect(first.source).toBe("generated");
+		expect([...state.rows.keys()].sort()).toEqual(
+			["backup.archiveKeys.current", `backup.archiveKeys.${first.id}`].sort(),
+		);
+		const stored = state.rows.get(`backup.archiveKeys.${first.id}`);
+		expect(Object.keys(stored as object)).toEqual(["encrypted"]);
+		expect(JSON.stringify([...state.rows.values()])).not.toContain(first.key);
+	});
+
+	it("adopts the legacy single-key row as the current key", async () => {
+		const legacy = generateBackupKey();
+		state.rows.set(LEGACY_KEY_SETTING, {
+			encrypted: encrypt(JSON.stringify({ key: legacy, createdAt: "x" })),
+		});
+		const current = await ensureBackupKey();
+		expect(current.key).toBe(legacy);
+		expect(current.id).toBe(backupKeyId(legacy));
+		await expect(
+			backupKeyFor({ encryption: SCHEME, keyId: current.id }),
+		).resolves.toEqual({ scheme: SCHEME, key: legacy });
 	});
 
 	it("survives an ENCRYPTION_KEY rotation (registered encrypted column)", async () => {
-		const original = await getOrCreateBackupKey();
+		const original = await ensureBackupKey();
+		const imported = generateBackupKey();
+		await importBackupKey(admin, { key: imported });
 		const entry = encryptedColumns.find(
 			(item) => item.table === settings && item.jsonField,
 		);
 		expect(entry?.jsonField?.key).toBe("encrypted");
-		const rotated = reencryptJsonField(
-			state.rows.get(BACKUP_KEY_SETTING) as Record<string, unknown>,
-			entry?.jsonField ?? { key: "encrypted" },
-			{ oldSecret: OLD, newSecret: NEW },
-		);
-		expect(rotated).toBeDefined();
-		state.rows.set(BACKUP_KEY_SETTING, rotated);
+		// What reencryptAll does to every settings row.
+		for (const [key, value] of state.rows) {
+			const next = reencryptJsonField(
+				value as Record<string, unknown>,
+				entry?.jsonField ?? { key: "encrypted" },
+				{ oldSecret: OLD, newSecret: NEW },
+			);
+			if (key.endsWith(".current")) expect(next).toBeUndefined();
+			else expect(next).toBeDefined();
+			if (next) state.rows.set(key, next);
+		}
 		vi.stubEnv("ENCRYPTION_KEY", NEW);
-		expect(await getOrCreateBackupKey()).toEqual(original);
+		expect(await ensureBackupKey()).toEqual(original);
+		await expect(
+			backupKeyFor({ encryption: SCHEME, keyId: backupKeyId(imported) }),
+		).resolves.toMatchObject({ key: imported });
 	});
 
-	it("decrypts archives of its own key only, with coded errors", async () => {
-		const current = await getOrCreateBackupKey();
+	it("picks the key by id, with coded errors otherwise", async () => {
+		const current = await ensureBackupKey();
 		await expect(
-			backupKeyFor({ encryption: "aes-256-cbc-pbkdf2-v1", keyId: current.id }),
-		).resolves.toEqual({ scheme: "aes-256-cbc-pbkdf2-v1", key: current.key });
+			backupKeyFor({ encryption: SCHEME, keyId: current.id }),
+		).resolves.toEqual({ scheme: SCHEME, key: current.key });
 		await expect(
-			backupKeyFor({ encryption: "aes-256-cbc-pbkdf2-v1", keyId: "0000" }),
+			backupKeyFor({ encryption: SCHEME, keyId: "0000000000000000" }),
 		).rejects.toMatchObject({ code: "BACKUP_KEY_UNKNOWN" });
 		await expect(
 			backupKeyFor({ encryption: "aes-999", keyId: current.id }),
 		).rejects.toMatchObject({ code: "BACKUP_ENCRYPTION_UNKNOWN" });
 	});
 
-	it("an archive whose key is gone (no key stored) gets a coded error", async () => {
+	it("ignores a row whose name does not match its key's id", async () => {
+		const key = generateBackupKey();
+		state.rows.set("backup.archiveKeys.0123456789abcdef", {
+			encrypted: encrypt(JSON.stringify({ key, createdAt: "" })),
+		});
+		expect(await listBackupKeys()).toEqual([]);
+	});
+});
+
+describe("importing a key from a recovery kit", () => {
+	it("adds it under its own id, never replacing the current key", async () => {
+		const current = await ensureBackupKey();
+		const old = generateBackupKey();
 		await expect(
-			backupKeyFor({ encryption: "aes-256-cbc-pbkdf2-v1", keyId: "abcd" }),
+			backupKeyFor({ encryption: SCHEME, keyId: backupKeyId(old) }),
 		).rejects.toMatchObject({ code: "BACKUP_KEY_UNKNOWN" });
+		const result = await importBackupKey(admin, {
+			key: ` ${old.toUpperCase()} `,
+		});
+		expect(result).toEqual({ keyId: backupKeyId(old), added: true });
+		expect((await ensureBackupKey()).id).toBe(current.id);
+		await expect(
+			backupKeyFor({ encryption: SCHEME, keyId: backupKeyId(old) }),
+		).resolves.toMatchObject({ key: old });
+		// Again: kept as is.
+		const before = state.rows.get(`backup.archiveKeys.${backupKeyId(old)}`);
+		expect(await importBackupKey(admin, { key: old })).toEqual({
+			keyId: backupKeyId(old),
+			added: false,
+		});
+		expect(state.rows.get(`backup.archiveKeys.${backupKeyId(old)}`)).toBe(
+			before,
+		);
+		expect(state.audits.map((event) => event.action)).toEqual([
+			"backup.key.import",
+			"backup.key.import",
+		]);
+		expect(JSON.stringify(state.audits)).not.toContain(old);
+	});
+
+	it("refuses malformed keys, non-admins, and an unaudited import", async () => {
+		await expect(
+			importBackupKey(admin, { key: "not-hex" }),
+		).rejects.toMatchObject({ code: "BACKUP_KEY_INVALID" });
+		await expect(
+			importBackupKey(actor(["backup.view"]), { key: generateBackupKey() }),
+		).rejects.toMatchObject({ code: "FORBIDDEN" });
+		state.auditFails = true;
+		const key = generateBackupKey();
+		await expect(importBackupKey(admin, { key })).rejects.toThrow();
+		expect(state.rows.has(`backup.archiveKeys.${backupKeyId(key)}`)).toBe(
+			false,
+		);
 	});
 });
 
@@ -127,11 +232,21 @@ describe("recovery kit", () => {
 		expect(state.audits).toEqual([]);
 	});
 
-	it("reveals the key with stock commands, and is audited", async () => {
-		const kit = await revealRecoveryKit(actor(["instance.manage"]));
+	it("is not returned when the audit row cannot be written", async () => {
+		state.auditFails = true;
+		await expect(revealRecoveryKit(admin)).rejects.toThrow(
+			"audit insert failed",
+		);
+		expect((await backupKeyStatus(admin)).kitSaved).toBe(false);
+	});
+
+	it("reveals the key with stock commands, audited, and marks the kit saved", async () => {
+		expect((await backupKeyStatus(admin)).kitSaved).toBe(false);
+		const kit = await revealRecoveryKit(admin);
 		expect(kit.key).toMatch(/^[a-f0-9]{64}$/);
 		expect(kit.commands.decrypt).toContain("-pass env:NITROBASE_BACKUP_KEY");
 		expect(kit.commands.decrypt).not.toContain(kit.key);
+		expect(kit.commands.checksumMac).toContain("shasum -a 256");
 		expect(state.audits).toEqual([
 			expect.objectContaining({
 				action: "backup.key.reveal",
@@ -139,5 +254,8 @@ describe("recovery kit", () => {
 			}),
 		]);
 		expect(JSON.stringify(state.audits)).not.toContain(kit.key);
+		const status = await backupKeyStatus(admin);
+		expect(status).toMatchObject({ keyId: kit.keyId, kitSaved: true });
+		expect(JSON.stringify(status)).not.toContain(kit.key);
 	});
 });
