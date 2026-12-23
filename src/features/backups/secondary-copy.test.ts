@@ -29,6 +29,8 @@ const state = vi.hoisted(() => ({
 	emitted: [] as { id: string; params: Record<string, unknown> }[],
 	events: [] as { code: string; params?: unknown }[],
 	warnings: 0,
+	/** Tables whose queries fail (a database hiccup). */
+	failTables: [] as string[],
 }));
 
 vi.mock("#/db/index.ts", async () => {
@@ -40,7 +42,13 @@ vi.mock("#/db/index.ts", async () => {
 			Promise.resolve().then(result),
 			{
 				from: (table: unknown) =>
-					builder(() => state.rows[getTableName(table as never)] ?? []),
+					builder(() => {
+						const name = getTableName(table as never);
+						if (state.failTables.includes(name)) {
+							throw new Error(`${name}: connection lost`);
+						}
+						return state.rows[name] ?? [];
+					}),
 				where: () => query,
 				limit: () => query,
 				orderBy: () => query,
@@ -110,8 +118,11 @@ vi.mock("./destinations.server", () => ({
 }));
 vi.mock("./rclone.server", () => ({
 	newWorkDir: (prefix: string) => `/staging/${prefix}`,
-	openRclone: async (_executor: unknown, destination: { id: string }) =>
-		session(`/staging/${destination.id}`),
+	openRclone: async (
+		_executor: unknown,
+		_destination: unknown,
+		workDir: string,
+	) => session(workDir),
 }));
 
 function session(workDir: string) {
@@ -149,7 +160,9 @@ const ctx = {
 	},
 } as never;
 
-const { applyRetention, copyToSecondary } = await import("./backups.server");
+const { applyRetention, copyKey, copyPolicy, copyToSecondary } = await import(
+	"./backups.server"
+);
 
 const primary = {
 	id: "primary-1",
@@ -212,6 +225,7 @@ beforeEach(() => {
 	state.emitted = [];
 	state.events = [];
 	state.warnings = 0;
+	state.failTables = [];
 });
 
 const copy = () =>
@@ -239,21 +253,23 @@ describe("copyToSecondary", () => {
 			status: "running",
 			createdAt: new Date("2026-12-01T00:00:00Z"),
 		});
-		// Linked (or copied) from the primary's staging into the copy's.
-		expect(state.commands[0]).toContain(
-			"'/staging/backup/archive.tar.zst.enc' '/staging/dest-b/archive.tar.zst.enc'",
+		// Hard-linked (never copied: no disk) into a folder inside the
+		// primary's staging, so the crash sweep of that folder removes it.
+		expect(state.commands[0]).toBe(
+			"ln -- '/staging/backup/archive.tar.zst.enc' '/staging/backup/copy-copy-1/archive.tar.zst.enc'",
 		);
+		// Its own object key: never the primary's.
 		expect(state.rclone[0]).toEqual({
-			workDir: "/staging/dest-b",
+			workDir: "/staging/backup/copy-copy-1",
 			args: [
 				"copyto",
 				"/work/archive.tar.zst.enc",
-				"dest:demo/20261201T000000Z-primary-.tar.zst.enc",
+				"dest:demo/20261201T000000Z-primary--copy-copy-1.tar.zst.enc",
 			],
 		});
 		expect(state.updates[0]).toMatchObject({
 			status: "success",
-			path: "demo/20261201T000000Z-primary-.tar.zst.enc",
+			path: "demo/20261201T000000Z-primary--copy-copy-1.tar.zst.enc",
 			checksum: "c".repeat(64),
 			encryption: "aes-256-cbc-pbkdf2-v1",
 			keyId: "key-1",
@@ -281,6 +297,18 @@ describe("copyToSecondary", () => {
 		expect(state.events.map((event) => event.code)).toContain(
 			"backup.copy_failed",
 		);
+	});
+
+	it("a retention failure after the copy is stored keeps the copy successful", async () => {
+		state.failTables = ["backup_policies"];
+		const row = await copy();
+		expect(row).toMatchObject({ status: "success" });
+		expect(state.updates.map((update) => update.status)).toEqual(["success"]);
+		expect(state.emitted).toEqual([]);
+		expect(state.events.map((event) => event.code)).toContain(
+			"backup.retention_error",
+		);
+		expect(state.warnings).toBe(1);
 	});
 
 	it("does nothing without a secondary destination", async () => {
@@ -376,5 +404,101 @@ describe("applyRetention", () => {
 		expect(state.rclone.map((call) => call.args)).toEqual([
 			["deletefile", "dest:demo/old.tar.zst.enc"],
 		]);
+	});
+});
+
+describe("copyKey", () => {
+	it("marks the copy before the extension", () => {
+		expect(
+			copyKey("app/20261201T000000Z-1a2b3c4d.tar.zst.enc", "5e6f7a8b-0000"),
+		).toBe("app/20261201T000000Z-1a2b3c4d-copy-5e6f7a8b.tar.zst.enc");
+		expect(copyKey("nitrobase/x.tar.gz.enc", "abcdef012")).toBe(
+			"nitrobase/x-copy-abcdef01.tar.gz.enc",
+		);
+		expect(copyKey("plain", "abcdef012")).toBe("plain-copy-abcdef01");
+	});
+});
+
+describe("copyPolicy", () => {
+	it("copies for an enabled policy whose primary is the destination", async () => {
+		state.rows.backup_policies = [{ ...(policy as object), enabled: true }];
+		expect(await copyPolicy("app-1", "dest-a")).toMatchObject({
+			id: "policy-1",
+		});
+	});
+	it("a paused policy copies nothing", async () => {
+		state.rows.backup_policies = [{ ...(policy as object), enabled: false }];
+		expect(await copyPolicy("app-1", "dest-a")).toBeNull();
+	});
+	it("a backup to another destination is not copied", async () => {
+		state.rows.backup_policies = [{ ...(policy as object), enabled: true }];
+		expect(await copyPolicy("app-1", "dest-other")).toBeNull();
+	});
+});
+
+describe("applyRetention ownership", () => {
+	it("on the secondary judges only this policy's copies", async () => {
+		state.rows.backup_policies = [
+			{ ...(policy as object), includeManual: true },
+		];
+		state.rows.backups = [
+			old("new", 0),
+			old("mid", 1),
+			// Not copies: a manual backup of the app stored on the secondary
+			// destination directly, and one of another policy.
+			old("manual-here", 2, {
+				copyOf: null,
+				trigger: "manual",
+				policyId: null,
+			}),
+			old("other-policy", 3, { copyOf: "x", policyId: "policy-2" }),
+			// Already expired (append-only earlier): left alone.
+			old("expired", 4, { expiredAt: new Date() }),
+		];
+		await applyRetention(
+			"policy-1",
+			secondary,
+			session("/staging/r") as never,
+			ctx,
+		);
+		expect(state.rclone.map((call) => call.args)).toEqual([
+			["deletefile", "dest:demo/mid.tar.zst.enc"],
+		]);
+	});
+
+	it("on the primary never touches copies", async () => {
+		state.rows.backups = [
+			{ ...old("p-new", 0), destinationId: "dest-a", copyOf: null },
+			{ ...old("p-old", 1), destinationId: "dest-a", copyOf: null },
+			// A copy stored on dest-a (it was the secondary once).
+			{ ...old("c-old", 2), destinationId: "dest-a" },
+		];
+		await applyRetention(
+			"policy-1",
+			{ id: "dest-a", name: "Primary A", appendOnly: false },
+			session("/staging/r") as never,
+			ctx,
+		);
+		expect(state.rclone.map((call) => call.args)).toEqual([
+			["deletefile", "dest:demo/p-old.tar.zst.enc"],
+		]);
+	});
+
+	it("an archive already gone counts as deleted", async () => {
+		state.rows.backups = [old("new", 0), old("gone", 1)];
+		const gone = session("/staging/r");
+		const r = {
+			...gone,
+			run: async (args: string[]) => {
+				state.rclone.push({ workDir: "/staging/r", args });
+				return {
+					exitCode: 1,
+					stdout: "",
+					stderr: "Failed to deletefile: object not found",
+				};
+			},
+		};
+		await applyRetention("policy-1", secondary, r as never, ctx);
+		expect(state.deleted).toBe(1);
 	});
 });

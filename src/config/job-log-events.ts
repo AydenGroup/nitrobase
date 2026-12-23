@@ -899,6 +899,19 @@ export const jobLogEvents = {
 			id: "Retention: {path} is past retention; {destination} is append-only, so it is left to the bucket's lifecycle rules",
 		}),
 	),
+	"backup.retention_error": warning<{
+		destination: string;
+		error: CodedValue;
+	}>(
+		msg({
+			id: "Warning: retention on {destination} could not run (the backup is stored): {error}",
+		}),
+	),
+	"backup.copy_skipped": info(
+		msg({
+			id: "Not copied to the secondary destination: a backup taken before another operation is not delayed by a second upload",
+		}),
+	),
 	"backup.copying": info<{ destination: string }>(
 		msg({
 			id: "Copying the archive to the secondary destination {destination}...",

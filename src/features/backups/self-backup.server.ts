@@ -34,7 +34,11 @@ import { buildTar } from "#/server/services/supabase/edge-functions.ts";
 import { requireSecret } from "#/utils/env.ts";
 import { AppError, internalError } from "#/utils/error.ts";
 import { ensureBackupKey } from "./backup-key.server";
-import { applyRetention, copyPolicy, copyToSecondary } from "./backups.server";
+import {
+	copyPolicy,
+	copyToSecondary,
+	retentionBestEffort,
+} from "./backups.server";
 import { getDestinationRow, pickServer } from "./destinations.server";
 import { newWorkDir, openRclone, type RcloneSession } from "./rclone.server";
 
@@ -197,7 +201,7 @@ export async function performPanelBackup(
 			command: `openssl enc -d -aes-256-cbc -pbkdf2 -md sha256 -iter ${config.SELF_BACKUP_PBKDF2_ITERATIONS} -pass env:ENCRYPTION_KEY`,
 		});
 		if (input.policyId) {
-			await applyRetention(input.policyId, destination, session, ctx);
+			await retentionBestEffort(input.policyId, destination, session, ctx, ctx);
 		}
 		const [done] = await db
 			.select()

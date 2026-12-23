@@ -612,6 +612,8 @@ export interface ErrorParamsMap
 	BACKUP_DELETE_FAILED: { detail: string };
 	BACKUP_COPY_FAILED: { destination: string; reason: CodedValue };
 	BACKUP_SECONDARY_SAME: Record<never, never>;
+	BACKUP_SECONDARY_SAME_REMOTE: { destination: string };
+	BACKUP_COPY_STAGE_FAILED: { detail: string };
 	SELF_BACKUP_DUMP_FAILED: { code: number; detail: string };
 	BACKUP_POLICY_CRON_INVALID: { cron: string };
 	BACKUP_POLICY_TOO_FREQUENT: { minutes: number };
@@ -2536,6 +2538,12 @@ export const errorCodes = {
 	}),
 	BACKUP_SECONDARY_SAME: msg({
 		id: "The secondary destination must differ from the primary one.",
+	}),
+	BACKUP_SECONDARY_SAME_REMOTE: msg({
+		id: "{destination} stores backups in the same place as the primary destination: a copy there is not a second copy.",
+	}),
+	BACKUP_COPY_STAGE_FAILED: msg({
+		id: "Could not stage the archive for the copy (no hard link possible in the staging folder).",
 	}),
 	SELF_BACKUP_DUMP_FAILED: msg({
 		id: "pg_dump failed ({code}).",

@@ -62,10 +62,36 @@ const state = vi.hoisted(() => ({
 	updates: [] as Record<string, unknown>[],
 	/** Notification events emitted. */
 	emitted: [] as { id: string; params: unknown }[],
+	/**
+	 * What policy queries answer: none, a policy whose retention query
+	 * then breaks ("retention"), a policy with a secondary ("copy"), or a
+	 * failing query ("throw").
+	 */
+	policies: "none" as "none" | "retention" | "copy" | "throw",
 }));
 
 vi.mock("#/db/index.ts", async () => {
 	const { apps } = await import("#/db/schema/apps.ts");
+	const { backupPolicies } = await import("#/db/schema/backups.ts");
+	const policyRows = () => {
+		if (state.policies === "throw") throw new Error("connection lost");
+		if (state.policies === "retention") {
+			// The policy is found, then retention's own query breaks.
+			state.policies = "throw";
+			return [{ id: "policy-1" }];
+		}
+		if (state.policies === "copy") {
+			return [
+				{
+					id: "policy-1",
+					enabled: true,
+					destinationId: "dest-1",
+					secondaryDestinationId: "dest-2",
+				},
+			];
+		}
+		return [];
+	};
 	const app = () => ({
 		id: "app-1",
 		teamId: "team-1",
@@ -91,7 +117,12 @@ vi.mock("#/db/index.ts", async () => {
 			select: () => ({
 				from: (table: unknown) => ({
 					where: () => ({
-						limit: async () => (table === apps ? [app()] : []),
+						limit: async () =>
+							table === apps
+								? [app()]
+								: table === backupPolicies
+									? policyRows()
+									: [],
 					}),
 				}),
 			}),
@@ -405,6 +436,8 @@ function backup(input: {
 	plan: Record<string, unknown>;
 	dependsOn?: Record<string, string[]>;
 	strategy?: boolean;
+	keepStopped?: boolean;
+	secondaryCopy?: boolean;
 }) {
 	state.services = input.services;
 	state.backup = TemplateBackupSchema.parse(input.plan);
@@ -417,6 +450,8 @@ function backup(input: {
 			destination: { id: "dest-1", name: "Local" } as never,
 			trigger: "manual",
 			deploymentId: "dep-1",
+			keepStopped: input.keepStopped,
+			secondaryCopy: input.secondaryCopy,
 		},
 		ctx as never,
 	);
@@ -469,6 +504,7 @@ const database = {
 };
 
 beforeEach(() => {
+	state.policies = "none";
 	state.freeKb = 100 * 1024 * 1024;
 	state.duKb = 1024;
 	state.history = [];
@@ -1092,5 +1128,47 @@ describe("size anomalies after a successful backup", () => {
 		await backup(appwrite);
 		expect(state.updates.some((update) => update.warnings)).toBe(false);
 		expect(state.emitted).toEqual([]);
+	});
+});
+
+describe("after the backup is stored", () => {
+	it("a retention failure keeps the backup successful (job warning)", async () => {
+		state.policies = "retention";
+		const done = await backup(appwrite);
+		expect(done.status).toBe("success");
+		expect(state.updates.some((update) => update.status === "failed")).toBe(
+			false,
+		);
+		expect(state.events.map((event) => event.code)).toContain(
+			"backup.retention_error",
+		);
+	});
+
+	it("a failing secondary copy lookup keeps the backup successful", async () => {
+		state.policies = "throw";
+		const done = await backup(appwrite);
+		expect(done.status).toBe("success");
+		expect(state.updates.some((update) => update.status === "failed")).toBe(
+			false,
+		);
+	});
+
+	it("a pre-operation backup is not copied to the secondary", async () => {
+		state.policies = "copy";
+		await backup({ ...appwrite, secondaryCopy: false });
+		expect(state.events.map((event) => event.code)).toContain(
+			"backup.copy_skipped",
+		);
+		expect(state.events.map((event) => event.code)).not.toContain(
+			"backup.copying",
+		);
+	});
+
+	it("a backup that leaves services stopped (a move) is not copied", async () => {
+		state.policies = "copy";
+		await backup({ ...appwrite, keepStopped: true });
+		expect(state.events.map((event) => event.code)).toContain(
+			"backup.copy_skipped",
+		);
 	});
 });

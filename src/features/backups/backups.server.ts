@@ -92,6 +92,7 @@ import {
 } from "#/server/services/backup/encryption.ts";
 import { rcloneFailure } from "#/server/services/backup/rclone.ts";
 import {
+	ownedBy,
 	type RetentionReason,
 	retentionByPolicy,
 	selectExpired,
@@ -222,6 +223,13 @@ export async function performAppBackup(
 		 * them if the job dies).
 		 */
 		keepStopped?: boolean;
+		/**
+		 * Copy to the policy's secondary destination (default true). Off for
+		 * backups taken before another operation ("back up first", a move):
+		 * the operation waits for the backup, so it must not wait for a
+		 * second upload too. Never copied while `keepStopped` either.
+		 */
+		secondaryCopy?: boolean;
 	},
 	ctx: JobContext,
 ): Promise<BackupRow> {
@@ -630,28 +638,38 @@ export async function performAppBackup(
 		});
 		// Moving: the services stay stopped now that the copy is safe.
 		if (input.keepStopped) stopped.length = 0;
-		const retentionPolicy =
-			input.policyId ??
-			(await manualRetentionPolicy(app.id, input.destination.id));
-		if (retentionPolicy) {
-			await applyRetention(retentionPolicy, input.destination, session, log);
-		}
-		// Best effort: the backup is stored and recorded already.
+		await retentionBestEffort(
+			async () =>
+				input.policyId ??
+				(await manualRetentionPolicy(app.id, input.destination.id)),
+			input.destination,
+			session,
+			log,
+			ctx,
+		);
+		// Best effort: the backup is stored and recorded already. The
+		// services this backup stopped are running again by now.
+		const copySession = session;
 		await copyPolicy(app.id, input.destination.id, input.policyId)
-			.then((policy) =>
-				copyToSecondary(
+			.then((policy) => {
+				if (!policy) return null;
+				if (input.secondaryCopy === false || input.keepStopped) {
+					log.event("backup.copy_skipped");
+					return null;
+				}
+				return copyToSecondary(
 					{
 						executor,
 						primary: done,
 						primaryDestination: input.destination,
-						primarySession: session as RcloneSession,
+						primarySession: copySession,
 						archiveFile,
 						policy,
 						actor: input.actor,
 					},
 					ctx,
-				),
-			)
+				);
+			})
 			.catch((error: unknown) =>
 				console.error("[backups] secondary copy failed", error),
 			);
@@ -766,6 +784,8 @@ export async function copyPolicy(
 		)
 		.limit(1);
 	if (!policy?.secondaryDestinationId) return null;
+	// A paused schedule copies nothing (manual backups included).
+	if (!policy.enabled) return null;
 	if (policy.destinationId !== destinationId) return null;
 	if (policy.secondaryDestinationId === destinationId) return null;
 	return policy;
@@ -775,9 +795,12 @@ export async function copyPolicy(
  * 3-2-1: copy the archive a backup just stored (still staged in the
  * primary session's folder, encrypted when it is) to the policy's
  * secondary destination, as a second row (`copyOf`) with the same
- * checksum, encryption, key and members. Never fails the backup: a failed
- * copy is a failed copy row, a job warning and a `backup.copy_failed`
- * notification. Then the policy's retention runs on the secondary too.
+ * checksum, encryption, key and members, under its own key (`copyKey`:
+ * even two destination rows that reach the same bucket never share an
+ * object). Never fails the backup: a failed copy is a failed copy row, a
+ * job warning and a `backup.copy_failed` notification. Then the policy's
+ * retention runs on the secondary too (best effort, never failing the
+ * stored copy).
  */
 export async function copyToSecondary(
 	input: {
@@ -832,27 +855,31 @@ export async function copyToSecondary(
 	const log = redactingContext(ctx, (text) =>
 		input.primarySession.redact(session ? session.redact(text) : text),
 	);
+	const key = copyKey(primary.path, row.id);
+	let stored: BackupRow | null = null;
 	try {
 		log.event("backup.copying", { destination: destination.name });
-		session = await openRclone(executor, destination, newWorkDir("copy"));
-		// The staged archive, linked (same file system) or copied into the
-		// copy session's folder: rclone mounts only its own folder.
+		// Inside the primary's staging folder: removed with it, also by the
+		// crash sweep (the job records that folder), and on the same file
+		// system, so the archive is hard-linked, never copied (no disk).
+		session = await openRclone(
+			executor,
+			destination,
+			`${input.primarySession.workDir}/copy-${row.id.slice(0, 8)}`,
+		);
+		// rclone mounts only its own session folder.
 		const source = `${input.primarySession.workDir}/${input.archiveFile}`;
 		const target = `${session.workDir}/${input.archiveFile}`;
 		const linked = await executor.exec(
-			`ln -- ${shellQuote(source)} ${shellQuote(target)} 2>/dev/null || cp -- ${shellQuote(source)} ${shellQuote(target)}`,
+			`ln -- ${shellQuote(source)} ${shellQuote(target)}`,
 		);
 		if (linked.exitCode !== 0) {
-			throw new AppError("ARCHIVE_READ_FAILED", {
+			throw new AppError("BACKUP_COPY_STAGE_FAILED", {
 				detail: clip(linked.stderr, TEXT_LIMITS.errorDetail),
 			});
 		}
 		const upload = await session.run(
-			[
-				"copyto",
-				`/work/${input.archiveFile}`,
-				session.remotePath(primary.path),
-			],
+			["copyto", `/work/${input.archiveFile}`, session.remotePath(key)],
 			{ workReadOnly: true, signal: ctx.signal },
 		);
 		if (upload.exitCode !== 0) {
@@ -862,7 +889,7 @@ export async function copyToSecondary(
 			.update(backups)
 			.set({
 				status: "success",
-				path: primary.path,
+				path: key,
 				sizeBytes: primary.sizeBytes,
 				checksum: primary.checksum,
 				encryption: primary.encryption,
@@ -873,12 +900,8 @@ export async function copyToSecondary(
 			})
 			.where(eq(backups.id, row.id))
 			.returning();
-		log.event("backup.copy_stored", {
-			destination: destination.name,
-			key: primary.path,
-		});
-		await applyRetention(policy.id, destination, session, log);
-		return copy;
+		stored = copy;
+		log.event("backup.copy_stored", { destination: destination.name, key });
 	} catch (error) {
 		const safe = redactError(
 			error,
@@ -918,7 +941,46 @@ export async function copyToSecondary(
 		});
 		return null;
 	} finally {
+		if (stored && session) {
+			await retentionBestEffort(policy.id, destination, session, log, ctx);
+		}
 		await session?.close().catch(() => undefined);
+	}
+	return stored;
+}
+
+/**
+ * Object key of a secondary copy: the primary's, marked `-copy-<id>`
+ * before the extension (`app/20261201T000000Z-1a2b3c4d-copy-5e6f7a8b.tar.zst.enc`).
+ */
+export function copyKey(primaryPath: string, copyId: string): string {
+	const slash = primaryPath.lastIndexOf("/");
+	const dot = primaryPath.indexOf(".", slash + 1);
+	const at = dot === -1 ? primaryPath.length : dot;
+	return `${primaryPath.slice(0, at)}-copy-${copyId.slice(0, 8)}${primaryPath.slice(at)}`;
+}
+
+/**
+ * Retention after a stored backup or copy: a failure (database, rclone)
+ * is a job warning, never a failure of what was just stored.
+ */
+export async function retentionBestEffort(
+	/** The policy, or how to find it (null: no retention applies). */
+	policy: string | (() => Promise<string | null>),
+	destination: Pick<DestinationRow, "id" | "name" | "appendOnly">,
+	session: RcloneSession,
+	log: JobLogger,
+	ctx: Pick<JobContext, "addWarnings">,
+): Promise<void> {
+	try {
+		const policyId = typeof policy === "string" ? policy : await policy();
+		if (policyId) await applyRetention(policyId, destination, session, log);
+	} catch (error) {
+		log.event("backup.retention_error", {
+			destination: destination.name,
+			error: { $error: errorInfoOf(redactError(error, session.redact)) },
+		});
+		await ctx.addWarnings?.(1);
 	}
 }
 
@@ -973,25 +1035,28 @@ export async function applyRetention(
 		.where(eq(backupPolicies.id, policyId))
 		.limit(1);
 	if (!policy) return;
-	// Scheduled runs of the policy; manual runs of the app on the same
-	// destination only when the policy opts in.
-	const owned =
-		policy.includeManual && policy.appId
-			? or(
-					eq(backups.policyId, policy.id),
-					and(eq(backups.appId, policy.appId), eq(backups.trigger, "manual")),
-				)
-			: eq(backups.policyId, policy.id);
-	const rows = await db
-		.select()
-		.from(backups)
-		.where(
-			and(
-				owned,
-				eq(backups.destinationId, destination.id),
-				isNull(backups.expiredAt),
+	// Candidates on this destination, narrowed by `ownedBy` (the same rule
+	// as "kept because"): on the primary the policy's backups (manual ones
+	// with includeManual), never copies; on the secondary only its copies.
+	const rows = ownedBy(
+		policy,
+		destination.id,
+		await db
+			.select()
+			.from(backups)
+			.where(
+				and(
+					eq(backups.destinationId, destination.id),
+					isNull(backups.expiredAt),
+					policy.appId
+						? or(
+								eq(backups.policyId, policy.id),
+								eq(backups.appId, policy.appId),
+							)
+						: eq(backups.policyId, policy.id),
+				),
 			),
-		);
+	);
 	const drilled = await drillPassedIds(rows.map((row) => row.id));
 	const expired = selectExpired(
 		rows.map((row) => ({ ...row, drillPassed: drilled.has(row.id) })),
@@ -1015,7 +1080,9 @@ export async function applyRetention(
 				"deletefile",
 				session.remotePath(backup.path),
 			]);
-			if (removed.exitCode !== 0) {
+			// Already gone (e.g. pruned by the bucket while the destination
+			// was append-only) is fine; other errors keep the row.
+			if (removed.exitCode !== 0 && !OBJECT_GONE.test(removed.stderr)) {
 				log.event("backup.retention_failed", {
 					path: backup.path,
 					detail: removed.stderr,
@@ -1028,7 +1095,14 @@ export async function applyRetention(
 	}
 }
 
-/** Backups (of `ids`) with a passed restore drill. */
+/** rclone stderr of a delete whose object does not exist. */
+const OBJECT_GONE = /not found|doesn't exist|no such/i;
+
+/**
+ * Backups (of `ids`) with a passed restore drill. `warning` (restored with
+ * SQL errors) deliberately does not count: only a clean restore protects a
+ * backup from retention.
+ */
 async function drillPassedIds(ids: string[]): Promise<Set<string>> {
 	if (ids.length === 0) return new Set();
 	const rows = await db
@@ -1133,6 +1207,7 @@ async function keptBecause(
 		| "createdAt"
 		| "verifiedAt"
 		| "expiredAt"
+		| "copyOf"
 	>[],
 ): Promise<Map<string, RetentionReason[]>> {
 	const appIds = [
@@ -1231,10 +1306,7 @@ export async function deleteBackup(actor: Actor, id: string): Promise<void> {
 				session.remotePath(row.path),
 			]);
 			// Already gone is fine; other errors keep the row.
-			if (
-				removed.exitCode !== 0 &&
-				!/not found|doesn't exist|no such/i.test(removed.stderr)
-			) {
+			if (removed.exitCode !== 0 && !OBJECT_GONE.test(removed.stderr)) {
 				throw new AppError("BACKUP_DELETE_FAILED", {
 					detail: clip(removed.stderr, TEXT_LIMITS.errorDetail),
 				});

@@ -207,6 +207,8 @@ export async function backupFirstStep(
 				destination,
 				trigger: "manual",
 				deploymentId: ctx.deploymentId,
+				// The operation waits for this backup: no second upload.
+				secondaryCopy: false,
 			},
 			ctx,
 		);
