@@ -771,6 +771,9 @@ export async function performAppBackup(
 	}
 }
 
+/** One read of the live database's counts (metadata only: seconds). */
+const SOURCE_COUNTS_TIMEOUT_MS = 60_000;
+
 /**
  * Counts of the live database (a strategy's `sourceCounts`), read only;
  * null when it cannot be read: the backup goes on without them (a drill
@@ -782,8 +785,9 @@ async function readSourceCounts(
 	container: string,
 ): Promise<BackupSourceCounts["items"] | null> {
 	if (!capture) return null;
+	// Read while the app may be stopped for the backup: keep it short.
 	const result = await executor
-		.exec(capture.command(container), { timeoutMs: 5 * 60_000 })
+		.exec(capture.command(container), { timeoutMs: SOURCE_COUNTS_TIMEOUT_MS })
 		.catch(() => null);
 	if (!result || result.exitCode !== 0) return null;
 	return capture.parse(result.stdout);

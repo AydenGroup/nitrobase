@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -10,6 +10,7 @@ import {
 	parseMongoCounts,
 	parseRedisActual,
 	parseSqliteFiles,
+	SQLITE_FILES_SCRIPT,
 	sqliteFactsScript,
 	stableCounts,
 } from "./inspect-nosql";
@@ -19,7 +20,8 @@ const hex = (text: string) => Buffer.from(text, "utf8").toString("hex");
 /** What REDIS_ACTUAL_SCRIPT prints (valkey-check-rdb 9.1.2 lines, prefixed). */
 const redisOutput = (
 	rdb: { keys: number; expires: number; gone: number } | null,
-	keyspace: string[],
+	/** null: `INFO keyspace` did not answer. */
+	keyspace: string[] | null,
 ) =>
 	[
 		...(rdb
@@ -31,7 +33,7 @@ const redisOutput = (
 					"R [info] 0 functions",
 				]
 			: []),
-		...keyspace.map((line) => `K ${line}`),
+		...(keyspace ? ["KS", ...keyspace.map((line) => `K ${line}`)] : []),
 		"END",
 	].join("\n");
 
@@ -47,28 +49,48 @@ describe("valkey / redis keys", () => {
 		).toEqual({ rdb: { keys: 3, expires: 1, alreadyExpired: 0 }, keys: 3 });
 	});
 
-	it("passes the snapshot's keys, already expired ones left out", () => {
-		const [check] = compareRedis(
-			redisOutput({ keys: 5, expires: 2, gone: 2 }, ["db0:keys=3,expires=0"]),
-		);
-		expect(check).toMatchObject({
-			status: "passed",
-			expected: { keys: 3 },
-			actual: { keys: 3 },
-		});
+	it("passes the snapshot's keys, already expired ones gone or not", () => {
+		const snapshot = { keys: 5, expires: 2, gone: 2 };
+		for (const loaded of [3, 4, 5]) {
+			expect(
+				compareRedis(
+					redisOutput(snapshot, [`db0:keys=${loaded},expires=0`]),
+				)[0],
+			).toMatchObject({
+				status: "passed",
+				expected: { keys: 5 },
+				actual: { keys: loaded },
+			});
+		}
 	});
 
-	it("tolerates keys with a TTL expiring during the drill, not more", () => {
+	// Short TTLs: the check-rdb run and the load are seconds apart, so any
+	// key with a TTL may be expired on one side and counted on the other.
+	it("keys with a TTL may be reclaimed or not yet; keys without one must all be there", () => {
 		const snapshot = { keys: 10, expires: 2, gone: 0 };
-		expect(compareRedis(redisOutput(snapshot, ["db0:keys=8"]))[0].status).toBe(
-			"passed",
-		);
+		for (const loaded of [8, 9, 10]) {
+			expect(
+				compareRedis(redisOutput(snapshot, [`db0:keys=${loaded}`]))[0].status,
+			).toBe("passed");
+		}
+		for (const loaded of [7, 11]) {
+			expect(
+				compareRedis(redisOutput(snapshot, [`db0:keys=${loaded}`]))[0],
+			).toMatchObject({
+				status: "failed",
+				reason: { code: "DRILL_KEYS_MISMATCH" },
+			});
+		}
+		// All keys short-lived: all of them may be gone.
 		expect(
-			compareRedis(redisOutput(snapshot, ["db0:keys=7"]))[0],
-		).toMatchObject({
-			status: "failed",
-			reason: { code: "DRILL_KEYS_MISMATCH" },
-		});
+			compareRedis(
+				redisOutput({ keys: 20, expires: 20, gone: 20 }, ["db0:keys=0"]),
+			)[0].status,
+		).toBe("passed");
+		expect(
+			compareRedis(redisOutput({ keys: 20, expires: 20, gone: 20 }, []))[0]
+				.status,
+		).toBe("passed");
 	});
 
 	it("fails an empty server when the snapshot had keys", () => {
@@ -91,6 +113,18 @@ describe("valkey / redis keys", () => {
 			status: "failed",
 			reason: { code: "DRILL_INSPECT_UNREADABLE" },
 		});
+	});
+
+	it("an unanswered INFO keyspace is unreadable, never 0 keys", () => {
+		expect(
+			compareRedis(redisOutput({ keys: 4, expires: 0, gone: 0 }, null))[0],
+		).toMatchObject({
+			status: "failed",
+			reason: { code: "DRILL_INSPECT_UNREADABLE" },
+		});
+		expect(
+			compareRedis(redisOutput({ keys: 0, expires: 0, gone: 0 }, []))[0],
+		).toMatchObject({ status: "passed", actual: { keys: 0 } });
 	});
 });
 
@@ -171,6 +205,44 @@ describe("mongodb documents", () => {
 			expected: { documents: 1000 },
 			actual: { documents: 999 },
 		});
+	});
+
+	it("TTL collections: recorded at backup time, fewer documents later pass", () => {
+		expect(
+			parseMongoCounts(
+				[
+					`${line("app", "sessions", 40)} ttl`,
+					line("app", "users", 3),
+					"END",
+				].join("\n"),
+			),
+		).toEqual([
+			{ scope: "app", name: "sessions", count: 40, ttl: true },
+			{ scope: "app", name: "users", count: 3 },
+		]);
+		const withTtl = {
+			method: "estimated" as const,
+			items: [
+				{ scope: "app", name: "sessions", count: 40, ttl: true },
+				{ scope: "app", name: "users", count: 3 },
+			],
+			changed: [],
+		};
+		const statuses = (sessions: number, users: number) =>
+			compareMongo(
+				[
+					line("app", "sessions", sessions),
+					line("app", "users", users),
+					"END",
+				].join("\n"),
+				withTtl,
+			).map((check) => check.status);
+		// The copy's TTL monitor removed what expired since the backup.
+		expect(statuses(31, 3)).toEqual(["passed", "passed"]);
+		expect(statuses(0, 3)).toEqual(["passed", "passed"]);
+		// More than at backup time, or a collection without a TTL short: failed.
+		expect(statuses(41, 3)).toEqual(["failed", "passed"]);
+		expect(statuses(40, 2)).toEqual(["passed", "failed"]);
 	});
 
 	it("an older backup without counts: presence only", () => {
@@ -256,6 +328,60 @@ describe("sqlite", () => {
 		});
 	});
 
+	it("virtual tables are skipped; a table that cannot be counted fails alone", () => {
+		const dump = [
+			`T ${hex("users")} 2`,
+			`V ${hex("docs_fts")}`,
+			`T ${hex("broken")} 4`,
+			`E ${hex("source_err")}`,
+			`U ${hex("line\nbreak")}`,
+			"I ok",
+			"END",
+		].join("\n");
+		const copy = [
+			`T ${hex("users")} 2`,
+			`V ${hex("docs_fts")}`,
+			`E ${hex("broken")}`,
+			`T ${hex("source_err")} 7`,
+			"I ok",
+			"END",
+		].join("\n");
+		expect(
+			compareSqlite(dump, copy).map((check) => [
+				check.name,
+				check.status,
+				check.reason?.code,
+			]),
+		).toEqual([
+			["integrity", "passed", undefined],
+			["users", "passed", undefined],
+			["docs_fts", "skipped", "DRILL_SQLITE_VIRTUAL_TABLE"],
+			["broken", "failed", "DRILL_SQLITE_TABLE_UNREADABLE"],
+			["source_err", "skipped", "DRILL_SQLITE_TABLE_UNREADABLE"],
+			["line\nbreak", "skipped", "DRILL_SQLITE_TABLE_NAME"],
+		]);
+	});
+
+	it("no sqlite3 binary: skipped, never failed", () => {
+		expect(compareSqlite("MISSING\nEND", "MISSING\nEND")).toEqual([
+			{
+				kind: "database",
+				name: "sqlite",
+				status: "skipped",
+				reason: { code: "DRILL_SQLITE_UNAVAILABLE", params: {}, text: null },
+			},
+		]);
+		expect(
+			parseSqliteFiles(
+				[`M ${hex("data.db")}`, `W ${hex("wal.db")}`, "END"].join("\n"),
+				"pb_data",
+			)?.map((check) => [check.name, check.status, check.reason?.code]),
+		).toEqual([
+			["pb_data/data.db", "skipped", "DRILL_SQLITE_UNAVAILABLE"],
+			["pb_data/wal.db", "skipped", "DRILL_SQLITE_WAL_COPY"],
+		]);
+	});
+
 	it("integrity of SQLite files found in a restored folder", () => {
 		expect(
 			parseSqliteFiles(
@@ -293,7 +419,13 @@ describe("sqlite", () => {
 				expect(made.status).toBe(0);
 				const run = spawnSync(
 					"sh",
-					["-c", sqliteFactsScript('"$2"'), "sh", file, "sqlite3"],
+					[
+						"-c",
+						sqliteFactsScript('"$2"', { wal: true }),
+						"sh",
+						file,
+						"sqlite3",
+					],
 					{ encoding: "utf8" },
 				);
 				expect(run.stderr).toBe("");
@@ -322,6 +454,137 @@ describe("sqlite", () => {
 						actual: { rows: 1 },
 					},
 				]);
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		},
+	);
+
+	const hasSqlite = spawnSync("sh", ["-c", "command -v sqlite3"]).status === 0;
+	const sqlite = (file: string, ...commands: string[]) => {
+		const made = spawnSync("sqlite3", [file, ...commands], {
+			encoding: "utf8",
+		});
+		expect(made.stderr).toBe("");
+		expect(made.status).toBe(0);
+	};
+	/** A WAL database whose rows are only in its `-wal` (not checkpointed). */
+	const walOnly = (file: string) =>
+		sqlite(
+			file,
+			"PRAGMA journal_mode=wal;",
+			".dbconfig no_ckpt_on_close on",
+			"CREATE TABLE t (x); INSERT INTO t VALUES (1), (2), (3);",
+		);
+	const runFacts = (file: string, wal: boolean, bin = "sqlite3") =>
+		spawnSync(
+			"sh",
+			["-c", sqliteFactsScript('"$2"', { wal }), "sh", file, bin],
+			{
+				encoding: "utf8",
+			},
+		);
+
+	it.skipIf(!hasSqlite)(
+		"a virtual table whose module is missing does not stop the others",
+		() => {
+			const dir = mkdtempSync(join(tmpdir(), "bh3-sqlite-"));
+			try {
+				const file = join(dir, "app.db");
+				sqlite(
+					file,
+					`CREATE TABLE users (id INTEGER); INSERT INTO users VALUES (1), (2);
+					 CREATE TABLE sqlitex (a); INSERT INTO sqlitex VALUES (1);
+					 PRAGMA writable_schema = ON;
+					 INSERT INTO sqlite_master (type, name, tbl_name, rootpage, sql)
+					   VALUES ('table', 'vec', 'vec', 0, 'CREATE VIRTUAL TABLE vec USING vec0(x)');`,
+				);
+				const run = runFacts(file, false);
+				expect(run.status).toBe(0);
+				expect(
+					compareSqlite(run.stdout, run.stdout).map((check) => [
+						check.name,
+						check.status,
+						check.reason?.code,
+					]),
+				).toEqual([
+					["integrity", "passed", undefined],
+					// `sqlite\_%` with ESCAPE: `sqlitex` is an app table.
+					["sqlitex", "passed", undefined],
+					["users", "passed", undefined],
+					["vec", "skipped", "DRILL_SQLITE_VIRTUAL_TABLE"],
+				]);
+				expect(runFacts(file, false, "no-such-sqlite3").stdout).toBe(
+					"MISSING\nEND\n",
+				);
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		},
+	);
+
+	it.skipIf(!hasSqlite)(
+		"a WAL database is read with its -wal, from a copy (nothing written beside it)",
+		() => {
+			const dir = mkdtempSync(join(tmpdir(), "bh3-sqlite-"));
+			try {
+				const file = join(dir, "app.db");
+				walOnly(file);
+				const before = readdirSync(dir).sort();
+				expect(before).toEqual(["app.db", "app.db-shm", "app.db-wal"]);
+				// Immutable alone misses the table (it is only in the WAL).
+				expect(runFacts(file, false).stdout).not.toContain(
+					`T ${hex("t").toUpperCase()}`,
+				);
+				const run = runFacts(file, true);
+				expect(run.status).toBe(0);
+				expect(compareSqlite(run.stdout, run.stdout)).toEqual([
+					{ kind: "database", name: "integrity", status: "passed" },
+					{
+						kind: "table",
+						name: "t",
+						status: "passed",
+						expected: { rows: 3 },
+						actual: { rows: 3 },
+					},
+				]);
+				expect(readdirSync(dir).sort()).toEqual(before);
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		},
+	);
+
+	it.skipIf(!hasSqlite)(
+		"restored folders: WAL files are checked from a copy, others immutable",
+		() => {
+			const dir = mkdtempSync(join(tmpdir(), "bh3-sqlite-"));
+			try {
+				walOnly(join(dir, "wal?.db"));
+				sqlite(
+					join(dir, "plain.db"),
+					"CREATE TABLE t (x); INSERT INTO t VALUES (1);",
+				);
+				sqlite(join(dir, "odd%.db"), "CREATE TABLE t (x);");
+				const before = readdirSync(dir).sort();
+				const run = spawnSync(
+					"sh",
+					["-c", SQLITE_FILES_SCRIPT.replaceAll("/dst", dir)],
+					{ encoding: "utf8" },
+				);
+				expect(run.status).toBe(0);
+				expect(
+					parseSqliteFiles(run.stdout, "data")?.map((check) => [
+						check.name,
+						check.status,
+					]),
+				).toEqual([
+					["data/odd%.db", "skipped"],
+					["data/plain.db", "passed"],
+					// A `?` in the path is fine once copied.
+					["data/wal?.db", "passed"],
+				]);
+				expect(readdirSync(dir).sort()).toEqual(before);
 			} finally {
 				rmSync(dir, { recursive: true, force: true });
 			}

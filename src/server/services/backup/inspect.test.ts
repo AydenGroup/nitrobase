@@ -336,8 +336,15 @@ describe("strategy inspect commands", () => {
 			);
 		};
 		const sqlite = build("sqlite");
-		expect(sqlite.inspect?.afterRestart).toBe(true);
+		// Read before the restart (the app's boot cannot change the counts).
+		expect(sqlite.inspect?.afterRestart).toBeUndefined();
 		expect(sqlite.inspect?.expectedScript).toContain("sqlite3 -batch");
+		expect(sqlite.inspect?.expectedScript).not.toContain("-wal");
+		expect(sqlite.inspect?.actualCommand("app-db")).toContain("-wal");
+		// The replaced database's WAL is not left beside the restored file.
+		expect(sqlite.restoreCommand?.("app-db")).toContain(
+			"rm -f '\\''/data/app.db-wal'\\'' '\\''/data/app.db-shm'\\''",
+		);
 		expect(sqlite.inspect?.actualCommand("app-db")).toMatch(
 			/^docker exec 'app-db' sh -c [\s\S]* sh '\/data\/app\.db' 'sqlite3'$/,
 		);

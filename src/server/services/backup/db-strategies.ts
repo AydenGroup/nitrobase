@@ -198,18 +198,21 @@ const sqlite = define({
 				)}`,
 			// The file is replaced as a whole, then the service restarts.
 			restartAfterRestore: true,
+			// The old file's `-wal`/`-shm` belong to the replaced database: a
+			// later open must not pair them with the restored file.
 			restoreCommand: (container) =>
 				`docker exec -i ${q(assertContainer(container))} sh -c ${q(
-					`cat > ${q(tmp)} && mv -f ${q(tmp)} ${q(params.path)}`,
+					`cat > ${q(tmp)} && mv -f ${q(tmp)} ${q(params.path)} && rm -f ${q(`${params.path}-wal`)} ${q(`${params.path}-shm`)}`,
 				)}`,
 			// Tables and rows of the dump file (tools image) vs the restored
-			// file (the container's binary), and its integrity check.
+			// file (the container's binary), and its integrity check. Read
+			// before the restart: the app's writes as it boots cannot change
+			// the counts.
 			inspect: {
-				expectedScript: sqliteFactsScript("sqlite3"),
+				expectedScript: sqliteFactsScript("sqlite3", { wal: false }),
 				actualCommand: (container) =>
-					`docker exec ${q(assertContainer(container))} sh -c ${q(sqliteFactsScript('"$2"'))} sh ${q(params.path)} ${q(params.binary)}`,
+					`docker exec ${q(assertContainer(container))} sh -c ${q(sqliteFactsScript('"$2"', { wal: true }))} sh ${q(params.path)} ${q(params.binary)}`,
 				compare: (expected, actual) => compareSqlite(expected, actual),
-				afterRestart: true,
 			},
 		};
 	},

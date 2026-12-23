@@ -40,6 +40,10 @@ export interface BackupMemberSize {
 export interface BackupSourceCounts {
 	/** `estimated`: collection metadata (cheap); `exact`: counted. */
 	method: "estimated" | "exact";
-	items: { scope: string; name: string; count: number }[];
+	/**
+	 * `ttl`: the collection has a TTL index, so documents may expire between
+	 * the backup and a drill (fewer restored passes, more does not).
+	 */
+	items: { scope: string; name: string; count: number; ttl?: boolean }[];
 	changed: { scope: string; name: string }[];
 }

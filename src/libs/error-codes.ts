@@ -541,6 +541,11 @@ export interface ErrorParamsMap
 	DRILL_CHANGED_DURING_BACKUP: Record<never, never>;
 	DRILL_SQLITE_INTEGRITY: { detail: string };
 	DRILL_SQLITE_PATH: Record<never, never>;
+	DRILL_SQLITE_UNAVAILABLE: Record<never, never>;
+	DRILL_SQLITE_VIRTUAL_TABLE: Record<never, never>;
+	DRILL_SQLITE_TABLE_NAME: Record<never, never>;
+	DRILL_SQLITE_TABLE_UNREADABLE: Record<never, never>;
+	DRILL_SQLITE_WAL_COPY: Record<never, never>;
 	DRILL_DATABASE_SQL_ERRORS: { count: number };
 	DRILL_MEMBER_SKIPPED: Record<never, never>;
 	DRILL_CHECKS_TRUNCATED: { count: number };
@@ -2352,6 +2357,21 @@ export const errorCodes = {
 	}),
 	DRILL_SQLITE_PATH: msg({
 		id: "The file's path cannot be opened read-only by SQLite: not checked.",
+	}),
+	DRILL_SQLITE_UNAVAILABLE: msg({
+		id: "No SQLite tool to read it with (sqlite3 is not in the image): not checked.",
+	}),
+	DRILL_SQLITE_VIRTUAL_TABLE: msg({
+		id: "A virtual table (its module may not be available here): rows not counted.",
+	}),
+	DRILL_SQLITE_TABLE_NAME: msg({
+		id: "The table's name holds a line break: rows not counted.",
+	}),
+	DRILL_SQLITE_TABLE_UNREADABLE: msg({
+		id: "The table's rows could not be counted.",
+	}),
+	DRILL_SQLITE_WAL_COPY: msg({
+		id: "The file and its write-ahead log could not be copied to be read: not checked.",
 	}),
 	DRILL_DATABASE_SQL_ERRORS: msg({
 		id: "Loaded with {count, plural, one {# SQL error} other {# SQL errors}} (see the job log).",
