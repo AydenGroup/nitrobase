@@ -152,7 +152,7 @@ export const PolicyEditor: React.FC<{
 			<Select
 				label={i18n._("Secondary destination")}
 				description={i18n._(
-					"3-2-1: each successful backup is also copied here (the same encrypted archive). A failed copy does not fail the backup: it is recorded and notified. Restore from the copy if the primary is lost.",
+					"3-2-1: each successful scheduled backup (and manual one, when retention also applies to manual backups) is also copied here (the same encrypted archive). A failed copy does not fail the backup: it is recorded and notified. Restore from the copy if the primary is lost.",
 				)}
 				data={[
 					{ value: NO_COPY, label: i18n._("No copy") },
@@ -247,7 +247,7 @@ export const PolicyEditor: React.FC<{
 				<Switch
 					label={i18n._("Also apply retention to manual backups")}
 					description={i18n._(
-						"Counts this app's manual backups on the same destination toward the rules above (they can then be deleted).",
+						"Counts this app's manual backups on the same destination toward the rules above (they can then be deleted), and copies them to the secondary destination.",
 					)}
 					checked={includeManual}
 					onChange={(event) =>
