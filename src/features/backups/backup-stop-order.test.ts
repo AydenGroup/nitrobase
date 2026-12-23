@@ -40,6 +40,28 @@ const state = vi.hoisted(() => ({
 	events: [] as { code: string; params?: unknown }[],
 	/** Services recorded as stopped and not started again. */
 	recorded: new Set<string>(),
+	/** Free KiB `df` reports on the staging filesystem. */
+	freeKb: 100 * 1024 * 1024,
+	/** KiB `du` reports per measured source (first backup). */
+	duKb: 1024,
+	/** Member sizes of the app's previous successful backups. */
+	history: [] as { path: string; kind: string; size: number }[][],
+	/** When the last successful backup was made (default: now). */
+	lastAt: null as Date | null,
+	/** The backup key cannot be read ("db"), or the pointer dangles ("missing"). */
+	keyFails: null as null | "db" | "missing",
+	/** Exit status of the openssl probe (3: no openssl in the image). */
+	opensslExit: 0,
+	/** Members of the archive being built (`buildManifest`). */
+	members: [] as { path: string; kind: string; size: number }[],
+	/** Commands run, in order (disk checks included). */
+	commands: [] as string[],
+	/** Stdin given to commands, by command. */
+	inputs: [] as (string | undefined)[],
+	/** Row columns set by updates, in order. */
+	updates: [] as Record<string, unknown>[],
+	/** Notification events emitted. */
+	emitted: [] as { id: string; params: unknown }[],
 }));
 
 vi.mock("#/db/index.ts", async () => {
@@ -57,7 +79,13 @@ vi.mock("#/db/index.ts", async () => {
 		composeDeployed: "services: {}",
 		customSpecEncrypted: null,
 	});
-	const row = { id: "backup-0123456789" };
+	const row = {
+		id: "backup-0123456789",
+		appId: "app-1",
+		teamId: "team-1",
+		serverId: "server-1",
+		createdAt: new Date("2026-12-01T00:00:00Z"),
+	};
 	return {
 		db: {
 			select: () => ({
@@ -71,12 +99,15 @@ vi.mock("#/db/index.ts", async () => {
 				values: () => ({ returning: async () => [row] }),
 			}),
 			update: () => ({
-				set: () => ({
-					where: () =>
-						Object.assign(Promise.resolve(), {
-							returning: async () => [row],
-						}),
-				}),
+				set: (values: Record<string, unknown>) => {
+					state.updates.push(values);
+					return {
+						where: () =>
+							Object.assign(Promise.resolve(), {
+								returning: async () => [{ ...row, ...values }],
+							}),
+					};
+				},
 			}),
 		},
 	};
@@ -88,23 +119,63 @@ vi.mock("#/config/server.ts", () => ({
 		BACKUP_TOOLS_IMAGE: "tools",
 		BACKUP_TOOLS_BASE_IMAGE: "alpine",
 		BACKUP_ZSTD_LEVEL: 3,
+		BACKUP_ENCRYPTION: true,
+		BACKUP_SPACE_FACTOR: 2,
+		BACKUP_HEADROOM_MB: 1,
+		BACKUP_SIZE_HISTORY: 5,
+		BACKUP_SHRINK_RATIO: 0.5,
+		BACKUP_SHRINK_FLOOR_MB: 0,
+		BACKUP_SPACE_REMEASURE_DAYS: 7,
 	}),
+}));
+
+vi.mock("./backup-history.server", () => ({
+	recentBackupMembers: async (_appId: string, limit: number) =>
+		state.history.slice(0, limit),
+	lastBackupSizes: async () =>
+		state.history[0]
+			? { members: state.history[0], createdAt: state.lastAt ?? new Date() }
+			: null,
+}));
+vi.mock("./backup-key.server", () => ({
+	ensureBackupKey: async () => {
+		if (state.keyFails === "db") throw new Error("settings table unreachable");
+		if (state.keyFails === "missing") {
+			const { AppError } = await import("#/utils/error.ts");
+			throw new AppError("BACKUP_KEY_CURRENT_MISSING", { keyId: "gone" });
+		}
+		return {
+			key: "ab".repeat(32),
+			id: "key-id-1",
+			createdAt: "",
+			source: "generated",
+		};
+	},
 }));
 
 vi.mock("#/features/apps/app-jobs.server.ts", () => ({
 	run: async (
-		executor: { exec: (command: string) => Promise<{ exitCode: number }> },
+		executor: {
+			exec: (
+				command: string,
+				options?: { input?: string },
+			) => Promise<{ exitCode: number }>;
+		},
 		_ctx: unknown,
 		command: string,
-		failure: string | ((detail: string) => Error),
+		failure: string | ((detail: string, exitCode: number) => Error),
+		options: { input?: string } = {},
 	) => {
-		const result = (await executor.exec(command)) as {
+		const result = (await executor.exec(command, {
+			input: options.input,
+		})) as {
 			exitCode: number;
 			stdout: string;
+			stderr?: string;
 		};
 		if (result.exitCode !== 0) {
 			throw typeof failure === "function"
-				? failure("failed")
+				? failure(result.stderr || "failed", result.exitCode)
 				: new Error(failure);
 		}
 		return result.stdout;
@@ -143,7 +214,11 @@ vi.mock("#/server/services/server-setup.ts", () => ({
 	assertServerOwned: async () => {},
 }));
 vi.mock("#/server/services/audit.ts", () => ({ audit: () => {} }));
-vi.mock("#/server/services/events/bus.ts", () => ({ emitEvent: () => {} }));
+vi.mock("#/server/services/events/bus.ts", () => ({
+	emitEvent: (event: { id: string; params: unknown }) => {
+		state.emitted.push(event);
+	},
+}));
 vi.mock("#/utils/crypto.ts", () => ({ encrypt: (value: string) => value }));
 
 vi.mock("#/plugins/server.ts", () => ({
@@ -175,9 +250,16 @@ vi.mock("#/server/services/apps/commands.ts", async (importOriginal) => ({
 		`COMPOSE start-services ${services.join(",")}`,
 }));
 
-vi.mock("#/server/services/backup/archive.ts", () => ({
+vi.mock("#/server/services/backup/archive.ts", async () => ({
+	opensslProbeFailure: (
+		await vi.importActual<typeof import("#/server/services/backup/archive.ts")>(
+			"#/server/services/backup/archive.ts",
+		)
+	).opensslProbeFailure,
 	archiveSourceCommand: (_image: string, source: string) => `ARCHIVE ${source}`,
-	buildManifest: () => ({}),
+	buildManifest: () => ({ members: state.members }),
+	toolsCommand: (_image: string, _mounts: unknown, script: string) =>
+		`TOOLS ${script}`,
 	COMPOSE_FILE: "compose.yml",
 	checksumsCommand: () => "NOOP",
 	ENV_FILE: "env.enc",
@@ -185,7 +267,13 @@ vi.mock("#/server/services/backup/archive.ts", () => ({
 	fileDigestCommand: () => "NOOP",
 	hookCommand: (container: string) => `HOOK ${container}`,
 	MANIFEST_FILE: "manifest.json",
-	packCommand: () => "NOOP",
+	opensslProbeCommand: () => "OPENSSL?",
+	packCommand: (
+		_image: string,
+		_work: string,
+		_level: number,
+		encryption: string | null,
+	) => `PACK ${encryption ?? "plain"}`,
 	parseChecksums: () => new Map(),
 	parseFileDigest: () => ({ size: 1, sha256: "f".repeat(64) }),
 	parseSizes: () => new Map(),
@@ -213,9 +301,30 @@ vi.mock("./destinations.server", () => ({
  */
 const fakeExecutor = {
 	kind: "ssh" as const,
-	async exec(command: string) {
+	async exec(command: string, options: { input?: string } = {}) {
 		const ok = (stdout = "") => ({ stdout, stderr: "", exitCode: 0 });
+		state.commands.push(command);
+		state.inputs.push(options.input);
 		let step: string | null = null;
+		if (command.includes("df -Pk")) {
+			return ok(String(state.freeKb));
+		}
+		if (command.includes("du -sk")) {
+			const lines = command
+				.split("\n")
+				.filter((line) => line.includes("du -sk"));
+			return ok(lines.map(() => String(state.duKb)).join("\n"));
+		}
+		if (command.startsWith("PACK ")) return ok();
+		if (command === "OPENSSL?") {
+			return state.opensslExit
+				? {
+						stdout: "",
+						stderr: "docker: no such image",
+						exitCode: state.opensslExit,
+					}
+				: ok();
+		}
 		if (command === "CONFIG") {
 			const volumes = (state.backup as TemplateBackup).volumes;
 			return ok(
@@ -360,6 +469,17 @@ const database = {
 };
 
 beforeEach(() => {
+	state.freeKb = 100 * 1024 * 1024;
+	state.duKb = 1024;
+	state.history = [];
+	state.lastAt = null;
+	state.keyFails = null;
+	state.opensslExit = 0;
+	state.members = [];
+	state.commands = [];
+	state.inputs = [];
+	state.updates = [];
+	state.emitted = [];
 	state.status = "running";
 	state.running = null;
 	state.extra = [];
@@ -736,5 +856,241 @@ describe("what the backup stops is read by project label", () => {
 				params: { status },
 			});
 		}
+	});
+});
+
+describe("disk space before a backup (BACKUP_DISK_SPACE)", () => {
+	const GiB = 1024 * 1024 * 1024;
+	const kib = (bytes: number) => Math.floor(bytes / 1024);
+
+	it("refuses before any hook or stop when the disk is too small", async () => {
+		state.freeKb = 10;
+		await expect(backup(appwrite)).rejects.toMatchObject({
+			code: "BACKUP_DISK_SPACE",
+		});
+		// Nothing ran on the app: no hook, no stop, no dump, no copy.
+		expect(state.steps).toEqual([]);
+		expect(state.recorded.size).toBe(0);
+		expect(state.updates.at(-1)).toMatchObject({
+			status: "failed",
+			errorCode: "BACKUP_DISK_SPACE",
+		});
+		expect(state.emitted.map((event) => event.id)).toEqual(["backup.failed"]);
+	});
+
+	it("sizes the first backup by measuring paths and volumes read-only", async () => {
+		state.duKb = kib(3 * GiB);
+		// 3 GiB of volume × 2 + 1 MiB headroom > 5 GiB free.
+		state.freeKb = kib(5 * GiB);
+		await expect(backup(appwrite)).rejects.toMatchObject({
+			code: "BACKUP_DISK_SPACE",
+			params: {
+				needed: { $bytes: 6 * GiB + 1024 * 1024 },
+				free: { $bytes: 5 * GiB },
+			},
+		});
+		const measure = state.commands.find((command) =>
+			command.includes("du -sk"),
+		);
+		expect(measure).toContain("docker volume inspect -- 'appwrite-uploads'");
+		expect(measure).toContain("TOOLS set -o pipefail; du -sk /src | cut -f1");
+		expect(state.steps).toEqual([]);
+	});
+
+	it("sizes later backups from the previous backup's members (no du)", async () => {
+		state.history = [
+			[
+				{ path: "db/dump.sql", kind: "db", size: 1 * GiB },
+				{ path: "volumes/0.tar", kind: "volume", size: 1 * GiB },
+			],
+		];
+		state.duKb = kib(100 * GiB);
+		state.freeKb = kib(5 * GiB);
+		await backup(appwrite);
+		expect(state.commands.some((command) => command.includes("du -sk"))).toBe(
+			false,
+		);
+		const checks = state.commands
+			.map((command, index) => ({ command, index }))
+			.filter(({ command }) => command.includes("df -Pk"));
+		// Before anything ran on the app, then again before packing.
+		expect(checks).toHaveLength(2);
+		const firstHook = state.commands.findIndex((command) =>
+			command.startsWith("HOOK "),
+		);
+		expect(checks[0].index).toBeLessThan(firstHook);
+		const pack = state.commands.findIndex((command) =>
+			command.startsWith("PACK "),
+		);
+		expect(checks[1].index).toBeLessThan(pack);
+		expect(state.events).toContainEqual({
+			code: "backup.disk_space",
+			params: {
+				free: { $bytes: 5 * GiB },
+				needed: { $bytes: 4 * GiB + 1024 * 1024 },
+			},
+		});
+	});
+
+	it("measures again when the last backup is older than BACKUP_SPACE_REMEASURE_DAYS (larger wins)", async () => {
+		state.history = [
+			[{ path: "volumes/0.tar", kind: "volume", size: 1 * GiB }],
+		];
+		state.lastAt = new Date(Date.now() - 8 * 86_400_000);
+		state.duKb = kib(3 * GiB);
+		state.freeKb = kib(5 * GiB);
+		await expect(backup(appwrite)).rejects.toMatchObject({
+			code: "BACKUP_DISK_SPACE",
+			params: { needed: { $bytes: 6 * GiB + 1024 * 1024 } },
+		});
+		expect(state.steps).toEqual([]);
+		// A fresh measurement smaller than the history keeps the history.
+		state.commands = [];
+		state.duKb = 1;
+		state.history = [
+			[{ path: "volumes/0.tar", kind: "volume", size: 3 * GiB }],
+		];
+		await expect(backup(appwrite)).rejects.toMatchObject({
+			code: "BACKUP_DISK_SPACE",
+			params: { needed: { $bytes: 6 * GiB + 1024 * 1024 } },
+		});
+		expect(state.commands.some((command) => command.includes("du -sk"))).toBe(
+			true,
+		);
+	});
+
+	it("checks again with the real member sizes before packing (its own code)", async () => {
+		state.history = [[{ path: "volumes/0.tar", kind: "volume", size: 1024 }]];
+		state.members = [{ path: "volumes/0.tar", kind: "volume", size: 20 * GiB }];
+		state.freeKb = kib(10 * GiB);
+		await expect(backup(appwrite)).rejects.toMatchObject({
+			code: "BACKUP_DISK_SPACE_PACK",
+		});
+		// The hooks and stops did run: the message must not say otherwise.
+		expect(state.steps).toContain("pre_hook");
+		expect(state.steps).toContain("stop:postgresql");
+		// ...and what the backup stopped was started again, before failing.
+		expect(state.steps.at(-1)).toBe(
+			"start:postgresql,mongodb,appwrite,appwrite-worker-builds",
+		);
+		expect(state.commands.some((command) => command.startsWith("PACK "))).toBe(
+			false,
+		);
+		// What the backup stopped runs again.
+		expect(state.recorded.size).toBe(0);
+	});
+});
+
+describe("archive encryption (on by default)", () => {
+	it("a backup key failure stops nothing", async () => {
+		state.keyFails = "db";
+		await expect(backup(appwrite)).rejects.toMatchObject({
+			code: "BACKUP_KEY_UNAVAILABLE",
+		});
+		expect(state.steps).toEqual([]);
+		expect(state.recorded.size).toBe(0);
+		expect(
+			state.commands.some((command) => command.startsWith("COMPOSE")),
+		).toBe(false);
+		// The row fails coded, without the raw cause.
+		const last = state.updates.at(-1);
+		expect(last).toMatchObject({
+			status: "failed",
+			errorCode: "BACKUP_KEY_UNAVAILABLE",
+		});
+		expect(JSON.stringify(state.updates)).not.toContain("settings table");
+		expect(state.emitted.map((event) => event.id)).toEqual(["backup.failed"]);
+	});
+
+	it("a dangling current-key pointer fails coded before anything stops", async () => {
+		state.keyFails = "missing";
+		await expect(backup(appwrite)).rejects.toMatchObject({
+			code: "BACKUP_KEY_CURRENT_MISSING",
+			params: { keyId: "gone" },
+		});
+		expect(state.steps).toEqual([]);
+		expect(state.updates.at(-1)).toMatchObject({
+			status: "failed",
+			errorCode: "BACKUP_KEY_CURRENT_MISSING",
+		});
+	});
+
+	it("a tools image without openssl fails coded before anything stops", async () => {
+		state.opensslExit = 3;
+		await expect(backup(appwrite)).rejects.toMatchObject({
+			code: "BACKUP_TOOLS_NO_OPENSSL",
+			params: { image: "tools" },
+		});
+		expect(state.steps).toEqual([]);
+		expect(state.updates.at(-1)).toMatchObject({
+			errorCode: "BACKUP_TOOLS_NO_OPENSSL",
+		});
+	});
+
+	it("any other probe failure is a tools failure with its detail, still before any stop", async () => {
+		state.opensslExit = 125;
+		await expect(backup(appwrite)).rejects.toMatchObject({
+			code: "BACKUP_TOOLS_FAILED",
+			params: { detail: expect.stringContaining("no such image") },
+		});
+		expect(state.steps).toEqual([]);
+	});
+
+	it("packs encrypted with the key on stdin only and records scheme and key id", async () => {
+		const key = "ab".repeat(32);
+		await backup(appwrite);
+		const packAt = state.commands.findIndex((command) =>
+			command.startsWith("PACK "),
+		);
+		expect(state.commands[packAt]).toBe("PACK aes-256-cbc-pbkdf2-v1");
+		expect(state.inputs[packAt]).toBe(`${key}\n`);
+		expect(state.commands.some((command) => command.includes(key))).toBe(false);
+		expect(state.inputs.filter((input) => input?.includes(key))).toHaveLength(
+			1,
+		);
+		const success = state.updates.find((update) => update.status === "success");
+		expect(success).toMatchObject({
+			encryption: "aes-256-cbc-pbkdf2-v1",
+			keyId: "key-id-1",
+		});
+		expect(String(success?.path)).toMatch(/\.tar\.zst\.enc$/);
+	});
+});
+
+describe("size anomalies after a successful backup", () => {
+	const MiB = 1024 * 1024;
+	const usual = [
+		{ path: "db/dump.sql", kind: "db", size: 100 * MiB },
+		{
+			path: "volumes/0.tar",
+			kind: "volume",
+			source: "uploads",
+			size: 50 * MiB,
+		},
+	];
+
+	it("keeps the backup successful, stores warnings and notifies", async () => {
+		state.history = [usual, usual, usual];
+		state.members = [{ path: "db/dump.sql", kind: "db", size: 2 * MiB }];
+		const done = await backup(appwrite);
+		expect(done.status).toBe("success");
+		const warned = state.updates.find((update) => update.warnings);
+		expect(
+			(warned?.warnings as { code: string }[]).map((item) => item.code),
+		).toEqual(["BACKUP_MEMBER_SHRANK", "BACKUP_MEMBER_MISSING"]);
+		expect(state.emitted.map((event) => event.id)).toEqual([
+			"backup.size_anomaly",
+		]);
+		expect(
+			state.events.filter((event) => event.code === "job.warning"),
+		).toHaveLength(2);
+	});
+
+	it("stays quiet when sizes are as usual", async () => {
+		state.history = [usual, usual];
+		state.members = usual;
+		await backup(appwrite);
+		expect(state.updates.some((update) => update.warnings)).toBe(false);
+		expect(state.emitted).toEqual([]);
 	});
 });

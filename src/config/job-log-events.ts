@@ -345,6 +345,11 @@ export const jobLogEvents = {
 		msg({ id: "SUCCESS: restored {app} from {date}" }),
 	),
 	"restore.verified": success(msg({ id: "SUCCESS: the archive is intact" })),
+	"restore.decrypting": info<{ keyId: string }>(
+		msg({
+			id: "The archive is encrypted: decrypting it with the instance backup key {keyId} while reading it",
+		}),
+	),
 	"drill.starting": info<{ app: string; date: CodedValue; copy: string }>(
 		msg({
 			id: "Restore drill of {app} (backup of {date}) into the throwaway copy {copy}: data only, app services are not started",
@@ -867,6 +872,16 @@ export const jobLogEvents = {
 		msg({ id: "Starting {services} again..." }),
 	),
 	"backup.compressing": info(msg({ id: "Compressing..." })),
+	"backup.disk_space": info<{ free: CodedValue; needed: CodedValue }>(
+		msg({
+			id: "Free disk space for the backup: {free} (about {needed} needed)",
+		}),
+	),
+	"backup.encrypting": info<{ keyId: string }>(
+		msg({
+			id: "Compressing and encrypting with the instance backup key {keyId}...",
+		}),
+	),
 	"backup.uploading": info<{ size: CodedValue }>(
 		msg({ id: "Uploading {size}..." }),
 	),

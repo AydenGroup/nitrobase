@@ -33,6 +33,7 @@ import { emitEvent } from "#/server/services/events/bus.ts";
 import { buildTar } from "#/server/services/supabase/edge-functions.ts";
 import { requireSecret } from "#/utils/env.ts";
 import { AppError, internalError } from "#/utils/error.ts";
+import { ensureBackupKey } from "./backup-key.server";
 import { applyRetention } from "./backups.server";
 import { getDestinationRow, pickServer } from "./destinations.server";
 import { newWorkDir, openRclone } from "./rclone.server";
@@ -127,6 +128,11 @@ export async function performPanelBackup(
 	const executor = await getExecutor(server);
 	let session: Awaited<ReturnType<typeof openRclone>> | null = null;
 	try {
+		// The dump carries the archive keyring: make sure the key exists.
+		// Best effort: a self-backup must not fail because of it.
+		await ensureBackupKey().catch((error) =>
+			console.error("[self-backup] backup key check failed", error),
+		);
 		ctx.event("self_backup.dumping");
 		const dump = await dumpPanelDatabase();
 		const manifest = {

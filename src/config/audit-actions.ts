@@ -239,6 +239,14 @@ export const auditActions = {
 	"backup.destination.update": a("backups", msg({ id: "Destination updated" })),
 	"backup.destination.delete": a("backups", msg({ id: "Destination deleted" })),
 	"backup.destination.test": a("backups", msg({ id: "Destination tested" })),
+	"backup.key.reveal": a(
+		"backups",
+		msg({ id: "Backup encryption key revealed (recovery kit)" }),
+	),
+	"backup.key.import": a(
+		"backups",
+		msg({ id: "Backup encryption key imported (recovery kit)" }),
+	),
 
 	// Settings
 	"settings.update": a("settings", msg({ id: "Setting changed" })),

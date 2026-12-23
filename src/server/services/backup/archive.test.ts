@@ -235,7 +235,7 @@ describe("commands", () => {
 		expect(
 			ensureToolsImageCommand({ image: tools, baseImage: "alpine:3.22" }),
 		).toBe(
-			"docker image inspect 'nitrobase-backup-tools:1' >/dev/null 2>&1 || printf '%s\\n' 'FROM alpine:3.22' 'RUN apk add --no-cache tar zstd coreutils findutils attr' | docker build -q -t 'nitrobase-backup-tools:1' -",
+			"docker image inspect 'nitrobase-backup-tools:1' >/dev/null 2>&1 || printf '%s\\n' 'FROM alpine:3.22' 'RUN apk add --no-cache tar zstd coreutils findutils attr openssl' | docker build -q -t 'nitrobase-backup-tools:1' -",
 		);
 	});
 
@@ -276,11 +276,43 @@ describe("commands", () => {
 
 	it("packs, lists and extracts in the staging folder", () => {
 		expect(packCommand(tools, work, 6)).toContain(
-			"'tar -C /work/members --numeric-owner -cf - . | zstd -q -T0 -6 -o /work/archive.tar.zst'",
+			"'set -o pipefail; tar -C /work/members --numeric-owner -cf - . | zstd -q -T0 -6 -o /work/archive.tar.zst'",
 		);
 		expect(listArchiveCommand(tools, work)).toContain(`-v '${work}:/work:ro'`);
+		expect(listArchiveCommand(tools, work)).toContain(
+			"zstd -dc /work/archive.tar.zst | tar -tvf -",
+		);
 		expect(extractArchiveCommand(tools, work)).toContain(
 			"--no-same-owner --no-same-permissions",
+		);
+	});
+
+	it("encrypts and decrypts in the stream, the key read from stdin only", () => {
+		const key = "ab".repeat(32);
+		const commands = [
+			packCommand(tools, work, 6, "aes-256-cbc-pbkdf2-v1"),
+			listArchiveCommand(tools, work, "aes-256-cbc-pbkdf2-v1"),
+			extractArchiveCommand(tools, work, "aes-256-cbc-pbkdf2-v1"),
+		];
+		for (const command of commands) {
+			// The key never appears in a command line, and is never passed
+			// as an argument or a docker env/flag: stdin → env inside sh.
+			expect(command).not.toContain(key);
+			expect(command).not.toMatch(/ -e |--env/);
+			expect(command).toContain("IFS= read -r NITROBASE_BACKUP_KEY || exit 64");
+			expect(command).toContain("-pass env:NITROBASE_BACKUP_KEY");
+			expect(command).toContain("set -o pipefail");
+		}
+		// Packed straight into the encrypted file: no plain archive on disk.
+		expect(commands[0]).toContain(
+			"zstd -q -T0 -6 -c | openssl enc -aes-256-cbc -pbkdf2 -md sha256 -iter 100000 -pass env:NITROBASE_BACKUP_KEY -salt -out /work/archive.tar.zst.enc",
+		);
+		expect(commands[0]).not.toContain("-o /work/archive.tar.zst");
+		expect(commands[1]).toContain(
+			"openssl enc -d -aes-256-cbc -pbkdf2 -md sha256 -iter 100000 -pass env:NITROBASE_BACKUP_KEY -in /work/archive.tar.zst.enc | zstd -dc | tar -tvf -",
+		);
+		expect(commands[2]).toContain(
+			"-in /work/archive.tar.zst.enc | zstd -dc | tar -xf - -C /work/x",
 		);
 	});
 

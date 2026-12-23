@@ -30,7 +30,9 @@ export default definePlugin((nitroApp) => {
 					.catch((error) =>
 						console.error("[startup] setup token check failed", error),
 					);
-				if (!paused) startBackgroundWork();
+				if (!paused) {
+					startBackgroundWork();
+				}
 			})
 			.catch((error) => {
 				console.error("[startup] instance identity check failed", error);

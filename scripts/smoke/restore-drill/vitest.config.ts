@@ -41,7 +41,7 @@ export default defineConfig({
 			// Never the owner's containers or images.
 			TRAEFIK_CONTAINER: `${prefix}-traefik`,
 			TUNNEL_NETWORK: `${prefix}-tunnel`,
-			BACKUP_TOOLS_IMAGE: `${prefix}-tools:2`,
+			BACKUP_TOOLS_IMAGE: `${prefix}-tools:3`,
 			BACKUP_LOCAL_ROOT: `${root}/backups`,
 			INSTANCE_MARKER_FILE: `${root}/instance-id`,
 			// The runner is a Linux "host": commands run in it, no nsenter.

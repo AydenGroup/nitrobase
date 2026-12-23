@@ -7,6 +7,7 @@ import "#/features/cloud-sync/import.server.ts";
 // Side effect: adopts a panel upgrade job across the restart.
 import "#/features/upgrade/upgrade.server.ts";
 import { registerAppUpdateSchedules } from "#/features/app-updates/app-updates.server.ts";
+import { ensureBackupKey } from "#/features/backups/backup-key.server.ts";
 import {
 	registerBackupSchedules,
 	registerBackupWorkSweep,
@@ -31,6 +32,11 @@ import { registerUpdateCheck } from "#/features/upgrade/release.server.ts";
  * admin resumes a paused instance (see instance-state.ts). Idempotent.
  */
 export function startBackgroundWork(): void {
+	// The archive key exists before any app backup needs it, so the next
+	// self-backup already carries it (at boot and on resume; idempotent).
+	void ensureBackupKey().catch((error) =>
+		console.error("[startup] backup key check failed", error),
+	);
 	registerPendingRoutes();
 	registerNotificationDispatcher();
 	registerPlatformSchedules();

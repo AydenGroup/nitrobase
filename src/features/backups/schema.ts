@@ -177,7 +177,7 @@ export interface PolicyDTO {
 
 export type BackupDTO = Omit<
 	BackupRow,
-	"userId" | "teamId" | "customSpecEncrypted"
+	"userId" | "teamId" | "customSpecEncrypted" | "members"
 > & {
 	destinationName: string | null;
 	/** Newest restore drill of this backup (none: never drilled). */
@@ -206,3 +206,42 @@ export interface AppBackupSummary {
 	/** Median duration of recent successful backups (an upper bound of the stop). */
 	estimatedSeconds: number | null;
 }
+
+/** Recovery kit: the instance backup key and stock decrypt commands. */
+export interface RecoveryKit {
+	key: string;
+	keyId: string;
+	createdAt: string;
+	/** Scheme id (`backups.encryption`). */
+	scheme: string;
+	cipher: string;
+	digest: string;
+	iterations: number;
+	commands: {
+		checksum: string;
+		checksumMac: string;
+		setKey: string;
+		decrypt: string;
+		list: string;
+		extract: string;
+	};
+}
+
+/** The instance backup keyring as admins see it (no key material). */
+export interface BackupKeyStatus {
+	/** Key new archives use (null: none yet). */
+	keyId: string | null;
+	createdAt: string | null;
+	/** The recovery kit of the current key was revealed at least once. */
+	kitSaved: boolean;
+	keys: {
+		keyId: string;
+		createdAt: string;
+		source: "generated" | "imported" | "legacy";
+		current: boolean;
+	}[];
+}
+
+export const ImportBackupKeySchema = z.object({
+	key: z.string().trim().max(200),
+});

@@ -49,17 +49,15 @@ import type { CodedValue } from "#/libs/coded.ts";
 import { clip } from "#/libs/format.ts";
 import { audit } from "#/server/services/audit.ts";
 import { toolsCommand } from "#/server/services/backup/archive.ts";
+import { DOCKER_ROOT_COMMAND } from "#/server/services/backup/disk-space.ts";
 import {
 	capChecks,
-	DOCKER_ROOT_COMMAND,
 	drillStatus,
 	estimatedNeed,
 	fileCheck,
-	freeSpaceCommand,
 	memberStatsCommand,
 	notComparedCheck,
 	parseFileStats,
-	parseFreeSpace,
 	restoredBytes,
 	targetStatsCommand,
 } from "#/server/services/backup/drill.ts";
@@ -76,6 +74,7 @@ import { TemplateError } from "#/server/services/templates/naming.ts";
 import { AppError, coded } from "#/utils/error.ts";
 import { getBackupRow, toolsImage } from "./backups.server";
 import { getDestinationRow, pickServer } from "./destinations.server";
+import { assertFreeSpace } from "./disk-space.server";
 import { newWorkDir, openRclone, type RcloneSession } from "./rclone.server";
 import {
 	ArchiveIntegrityError,
@@ -380,21 +379,15 @@ export async function runDrill(
 		const paths = [hostPaths().backupWork, hostPaths().apps];
 		if (dockerRoot?.startsWith("/")) paths.push(dockerRoot);
 		const headroom = config.BACKUP_DRILL_HEADROOM_MB * 1024 * 1024;
-		const checkSpace = async (needed: number) => {
-			const free = parseFreeSpace(
-				await exec(freeSpaceCommand(paths), "DRILL_STATS_FAILED"),
-			);
-			ctx.event("drill.disk_space", {
-				free: { $bytes: free },
-				needed: { $bytes: needed },
+		const checkSpace = (needed: number) =>
+			assertFreeSpace({
+				read: (command) => exec(command, "DRILL_STATS_FAILED"),
+				log: ctx,
+				paths,
+				needed,
+				refusal: "DRILL_DISK_SPACE",
+				event: "drill.disk_space",
 			});
-			if (free < needed) {
-				throw new AppError("DRILL_DISK_SPACE", {
-					needed: { $bytes: needed },
-					free: { $bytes: free },
-				});
-			}
-		};
 		await checkSpace(
 			estimatedNeed({
 				archiveBytes: backup.sizeBytes ?? 0,

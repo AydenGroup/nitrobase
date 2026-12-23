@@ -3,10 +3,19 @@ import { z } from "zod";
 import { BACKUP_TOOLS_PACKAGES, tarXattrArgs } from "#/config/backup-tools.ts";
 import { shellQuote as q } from "#/server/services/executor.ts";
 import { TemplateError } from "#/server/services/templates/naming.ts";
-import { internalError } from "#/utils/error.ts";
+import { AppError, commandError, internalError } from "#/utils/error.ts";
+import {
+	type ArchiveEncryptionId,
+	archiveFileName,
+	decryptStage,
+	encryptStage,
+	keyFromStdinPrelude,
+} from "./encryption";
 
 /**
- * Full-backup archive (`.tar.zst`), built on the managed server:
+ * Full-backup archive (`.tar.zst`, or `.tar.zst.enc` when encrypted with
+ * the instance backup key, see `encryption.ts`), built on the managed
+ * server:
  *
  *   manifest.json                 app, template version/SHA, member checksums
  *   env.enc                       app env, encrypted with the instance key
@@ -383,6 +392,35 @@ export function toolsCommand(
 	].join(" ");
 }
 
+/** Exit status of `opensslProbeCommand` when the image has no openssl. */
+export const OPENSSL_MISSING_EXIT = 3;
+
+/**
+ * openssl in the tools image (encrypted archives): an image pinned to an
+ * old or custom tag (BACKUP_TOOLS_IMAGE) may lack it. Exits
+ * OPENSSL_MISSING_EXIT when it does; any other failure (docker, the
+ * image) is a tools failure, not a missing openssl.
+ */
+export function opensslProbeCommand(image: string): string {
+	return toolsCommand(
+		image,
+		[],
+		`command -v openssl >/dev/null || exit ${OPENSSL_MISSING_EXIT}`,
+	);
+}
+
+/**
+ * How a failed `opensslProbeCommand` reads: no openssl in the image
+ * (BACKUP_TOOLS_NO_OPENSSL, set BACKUP_TOOLS_IMAGE to a current tag), or
+ * the tools container itself failed (BACKUP_TOOLS_FAILED, with its output).
+ */
+export function opensslProbeFailure(image: string) {
+	return (detail: string, exitCode: number): AppError =>
+		exitCode === OPENSSL_MISSING_EXIT
+			? new AppError("BACKUP_TOOLS_NO_OPENSSL", { image })
+			: commandError("BACKUP_TOOLS_FAILED", detail);
+}
+
 /** Member tar flags: numeric ids and the kept extended attributes. */
 function memberTarFlags(mode: "create" | "extract"): string {
 	return ["--numeric-owner", ...tarXattrArgs(mode).map(q)].join(" ");
@@ -435,34 +473,74 @@ export function resetSourceCommand(image: string, target: string): string {
 	);
 }
 
-/** Pack `<work>/members` into `<work>/archive.tar.zst`. */
+/**
+ * Pack `<work>/members` into `<work>/archive.tar.zst`, or (`encryption`)
+ * straight into `<work>/archive.tar.zst.enc` through openssl: the plain
+ * archive is never written. Encrypted: run with `keyInput(key)` on stdin.
+ */
 export function packCommand(
 	image: string,
 	workDir: string,
 	level: number,
+	encryption: ArchiveEncryptionId | null = null,
 ): string {
 	const zstd = Math.min(19, Math.max(1, Math.floor(level)));
+	const tar = "tar -C /work/members --numeric-owner -cf - .";
+	const out = `/work/${archiveFileName(encryption)}`;
 	return toolsCommand(
 		image,
 		[{ source: workDir, target: "/work" }],
-		`tar -C /work/members --numeric-owner -cf - . | zstd -q -T0 -${zstd} -o /work/archive.tar.zst`,
+		encryption
+			? `${keyFromStdinPrelude()}; ${tar} | zstd -q -T0 -${zstd} -c | ${encryptStage(encryption)} -out ${out}`
+			: `set -o pipefail; ${tar} | zstd -q -T0 -${zstd} -o ${out}`,
 	);
 }
 
-export function listArchiveCommand(image: string, workDir: string): string {
+/**
+ * Script prelude and stream of the plain `.tar` of the staged archive
+ * (decrypted on the fly when encrypted).
+ */
+function archiveTarStream(encryption: ArchiveEncryptionId | null): {
+	prelude: string;
+	stream: string;
+} {
+	const file = `/work/${archiveFileName(encryption)}`;
+	return encryption
+		? {
+				prelude: keyFromStdinPrelude(),
+				stream: `${decryptStage(encryption, file)} | zstd -dc`,
+			}
+		: { prelude: "set -o pipefail", stream: `zstd -dc ${file}` };
+}
+
+/** Encrypted: run with `keyInput(key)` on stdin. */
+export function listArchiveCommand(
+	image: string,
+	workDir: string,
+	encryption: ArchiveEncryptionId | null = null,
+): string {
+	const { prelude, stream } = archiveTarStream(encryption);
 	return toolsCommand(
 		image,
 		[{ source: workDir, target: "/work", readOnly: true }],
-		"zstd -dc /work/archive.tar.zst | tar -tvf - --numeric-owner",
+		`${prelude}; ${stream} | tar -tvf - --numeric-owner`,
 	);
 }
 
-/** Extract into `<work>/x` (only after `assertSafeListing`). */
-export function extractArchiveCommand(image: string, workDir: string): string {
+/**
+ * Extract into `<work>/x` (only after `assertSafeListing`). Encrypted: run
+ * with `keyInput(key)` on stdin; decrypted in the stream, never on disk.
+ */
+export function extractArchiveCommand(
+	image: string,
+	workDir: string,
+	encryption: ArchiveEncryptionId | null = null,
+): string {
+	const { prelude, stream } = archiveTarStream(encryption);
 	return toolsCommand(
 		image,
 		[{ source: workDir, target: "/work" }],
-		"mkdir -p /work/x && zstd -dc /work/archive.tar.zst | tar -xf - -C /work/x --no-same-owner --no-same-permissions",
+		`${prelude}; mkdir -p /work/x && ${stream} | tar -xf - -C /work/x --no-same-owner --no-same-permissions`,
 	);
 }
 

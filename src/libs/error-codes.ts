@@ -590,6 +590,25 @@ export interface ErrorParamsMap
 	BACKUP_NO_RUNNING_CONTAINERS: { app: string };
 	BACKUP_SIZE_FAILED: { detail: string };
 	BACKUP_PACK_FAILED: { detail: string };
+	BACKUP_DISK_SPACE: { needed: CodedValue; free: CodedValue };
+	BACKUP_DISK_SPACE_PACK: { needed: CodedValue; free: CodedValue };
+	BACKUP_TOOLS_NO_OPENSSL: { image: string };
+	BACKUP_KEY_INVALID: Record<never, never>;
+	BACKUP_KEY_CURRENT_MISSING: { keyId: string };
+	BACKUP_KEY_UNAVAILABLE: Record<never, never>;
+	BACKUP_SPACE_MEASURE_FAILED: { detail: string };
+	DISK_SPACE_UNREADABLE: Record<never, never>;
+	DISK_SPACE_READ_FAILED: { detail: string };
+	BACKUP_KEY_UNKNOWN: { keyId: string };
+	BACKUP_ENCRYPTION_UNKNOWN: { scheme: string };
+	ARCHIVE_DECRYPT_FAILED: { detail: string };
+	BACKUP_MEMBER_SHRANK: {
+		kind: CodedValue;
+		member: string;
+		size: CodedValue;
+		median: CodedValue;
+	};
+	BACKUP_MEMBER_MISSING: { kind: CodedValue; member: string };
 	BACKUP_DELETE_FAILED: { detail: string };
 	SELF_BACKUP_DUMP_FAILED: { code: number; detail: string };
 	BACKUP_POLICY_CRON_INVALID: { cron: string };
@@ -2464,6 +2483,48 @@ export const errorCodes = {
 	}),
 	BACKUP_PACK_FAILED: msg({
 		id: "Could not build the archive.",
+	}),
+	BACKUP_DISK_SPACE: msg({
+		id: "Not enough free disk space on the server for this backup: about {needed} needed, {free} free. Nothing was stopped. Free some space (or move the app), then back it up again.",
+	}),
+	BACKUP_DISK_SPACE_PACK: msg({
+		id: "Not enough free disk space on the server to pack this backup: about {needed} needed, {free} free. Nothing was uploaded; the services the backup stopped were started again. Free some space (or move the app), then back it up again.",
+	}),
+	BACKUP_TOOLS_NO_OPENSSL: msg({
+		id: "The backup tools image {image} has no openssl, which encrypted backups need. Set BACKUP_TOOLS_IMAGE to a current tag (or remove the setting to use the default) so that servers build it again.",
+	}),
+	BACKUP_KEY_INVALID: msg({
+		id: "A backup key is 64 hexadecimal characters (as shown in the recovery kit).",
+	}),
+	BACKUP_KEY_CURRENT_MISSING: msg({
+		id: "The current backup key {keyId} is missing from the keyring (the panel database was edited or only partly restored), so app backups are refused before anything stops. Import that key from its recovery kit (Backups → Backup encryption). If that key is lost for good, delete the setting backup.archiveKeys.current and a new key will be created.",
+	}),
+	BACKUP_KEY_UNAVAILABLE: msg({
+		id: "Could not read the instance backup key from the panel database. Nothing was stopped; try again (the panel log has the details).",
+	}),
+	BACKUP_SPACE_MEASURE_FAILED: msg({
+		id: "Could not measure the size of the data to back up.",
+	}),
+	DISK_SPACE_UNREADABLE: msg({
+		id: "Could not read the free disk space of the server.",
+	}),
+	DISK_SPACE_READ_FAILED: msg({
+		id: "Could not check the free disk space of the server.",
+	}),
+	BACKUP_KEY_UNKNOWN: msg({
+		id: "This backup is encrypted with backup key {keyId}, which this instance's keyring does not hold. Import that key from its recovery kit (Backups → Backup encryption), then try again.",
+	}),
+	BACKUP_ENCRYPTION_UNKNOWN: msg({
+		id: "This backup uses the encryption scheme {scheme}, which this version cannot read.",
+	}),
+	ARCHIVE_DECRYPT_FAILED: msg({
+		id: "Could not decrypt the archive with the instance backup key.",
+	}),
+	BACKUP_MEMBER_SHRANK: msg({
+		id: "{kind} {member} is {size}, much smaller than its median of {median} over the previous backups.",
+	}),
+	BACKUP_MEMBER_MISSING: msg({
+		id: "{kind} {member} was in the previous backups but is missing from this one.",
 	}),
 	BACKUP_DELETE_FAILED: msg({
 		id: "Could not delete the archive.",

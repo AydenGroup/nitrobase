@@ -1,3 +1,4 @@
+import { createDecipheriv, createHash, pbkdf2Sync } from "node:crypto";
 import { readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -21,9 +22,12 @@ import {
 /**
  * A real restore drill of a real Supabase app, through the panel's own
  * code: registration, deploy (template fetched from GitHub), backup to a
- * server folder, drill, and a drill of a corrupted archive. Proves the
- * drill passes on Supabase (exact Postgres row counts included), leaves
- * the production app untouched and unlocked, and removes its copy.
+ * server folder (encrypted with the instance backup key, the default),
+ * drill, a restore of the encrypted backup as a new app, a verify of the
+ * same archive stored the old (plaintext) way, and a drill of a corrupted
+ * archive. Proves the drill passes on Supabase (exact Postgres row counts
+ * included), leaves the production app untouched and unlocked, and removes
+ * its copy.
  * How to run it: vitest.config.ts.
  */
 
@@ -235,6 +239,32 @@ INSERT INTO public.drill_child VALUES (3, 'c');
 		expect(stored.status).toBe("success");
 		log(`backup ${stored.path} (${stored.sizeBytes} bytes)`);
 
+		// Encrypted by default: openssl's salted format on the destination,
+		// scheme and key id on the row, member sizes recorded.
+		const { ensureBackupKey } = await import(
+			"#/features/backups/backup-key.server.ts"
+		);
+		const backupKey = await ensureBackupKey();
+		expect(stored).toMatchObject({
+			encryption: "aes-256-cbc-pbkdf2-v1",
+			keyId: backupKey.id,
+		});
+		expect(stored.path).toMatch(/\.tar\.zst\.enc$/);
+		expect(stored.members?.some((member) => member.kind === "db")).toBe(true);
+		const storedFile = `${ROOT}/backups/smoke/${stored.path}`;
+		const encrypted = readFileSync(storedFile);
+		expect(encrypted.subarray(0, 8).toString()).toBe("Salted__");
+		expect(createHash("sha256").update(encrypted).digest("hex")).toBe(
+			stored.checksum,
+		);
+		// No plain archive anywhere under the destination.
+		expect(
+			readdirSync(`${ROOT}/backups/smoke/${prod.folder}`).filter(
+				(name) => !name.endsWith(".enc"),
+			),
+		).toEqual([]);
+		log(`encrypted with backup key ${backupKey.id}`);
+
 		// Production before the drill.
 		const appRoot = `${hostPaths().apps}/${prod.folder}`;
 		const before = {
@@ -357,7 +387,105 @@ INSERT INTO public.drill_child VALUES (3, 'c');
 			before.containers.map((item) => item.name),
 		);
 
-		// 7. A corrupted archive: the drill fails on integrity, marks the
+		// 7a. Restore the encrypted backup as a new app: the clone's database
+		// holds the seeded rows. Then remove the clone.
+		const { startRestore } = await import(
+			"#/features/backups/restore.server.ts"
+		);
+		const { deleteApp } = await import("#/features/apps/app-jobs.server.ts");
+		const clone = await startRestore(ctx.actor, {
+			id: stored.id,
+			mode: "clone",
+			serverId: ctx.server.id,
+			name: "Drill smoke clone",
+			domain: `${P}-clone.test`,
+		});
+		const [cloneRow] = await db.select().from(apps).where(eq(apps.id, clone.appId));
+		projects.push(cloneRow.folder);
+		await waitJob(clone.deploymentId);
+		const cloneRows = docker(
+			[
+				"exec",
+				"-i",
+				`${cloneRow.folder}-db`,
+				"psql",
+				"-X",
+				"-A",
+				"-t",
+				"-U",
+				"supabase_admin",
+				"-d",
+				"postgres",
+			],
+			{ input: "select count(*) from public.drill_many" },
+		);
+		log(`clone ${cloneRow.folder} restored from the encrypted backup: ${cloneRows} rows`);
+		expect(cloneRows).toBe("25000");
+		const removed = await deleteApp(ctx.actor, {
+			appId: clone.appId,
+			confirmName: cloneRow.folder,
+			wipeData: true,
+			removeImages: false,
+		});
+		await waitJob(removed.deploymentId);
+		expect(projectResources(cloneRow.folder).containers).toEqual([]);
+
+		// 7b. The same archive stored the old way (plaintext .tar.zst, a row
+		// without encryption): Verify still reads it.
+		const derived = pbkdf2Sync(
+			backupKey.key,
+			encrypted.subarray(8, 16),
+			100_000,
+			48,
+			"sha256",
+		);
+		const decipher = createDecipheriv(
+			"aes-256-cbc",
+			derived.subarray(0, 32),
+			derived.subarray(32, 48),
+		);
+		const plain = Buffer.concat([
+			decipher.update(encrypted.subarray(16)),
+			decipher.final(),
+		]);
+		const plainPath = stored.path?.replace(/\.enc$/, "") ?? "";
+		writeFileSync(`${ROOT}/backups/smoke/${plainPath}`, plain);
+		const { id: _id, ...copy } = stored;
+		const [legacy] = await db
+			.insert(backups)
+			.values({
+				...copy,
+				path: plainPath,
+				checksum: createHash("sha256").update(plain).digest("hex"),
+				sizeBytes: plain.length,
+				encryption: null,
+				keyId: null,
+				members: null,
+				verifiedAt: null,
+			})
+			.returning();
+		const { startVerifyBackup } = await import(
+			"#/features/backups/restore.server.ts"
+		);
+		const verified = await startVerifyBackup(ctx.actor, legacy.id);
+		await waitJob(verified.deploymentId);
+		const [legacyAfter] = await db
+			.select()
+			.from(backups)
+			.where(eq(backups.id, legacy.id));
+		log(`plaintext archive ${plainPath}: verify ${legacyAfter.status}, verifiedAt ${legacyAfter.verifiedAt?.toISOString()}`);
+		expect(legacyAfter.status).toBe("success");
+		expect(legacyAfter.verifiedAt).not.toBeNull();
+		// The encrypted one verifies too.
+		const verifiedEnc = await startVerifyBackup(ctx.actor, stored.id);
+		await waitJob(verifiedEnc.deploymentId);
+		expect(
+			(await db.select().from(backups).where(eq(backups.id, stored.id)))[0]
+				.verifiedAt,
+		).not.toBeNull();
+		log("verify passed for the encrypted and the plaintext archive");
+
+		// 7c. A corrupted archive: the drill fails on integrity, marks the
 		// backup corrupt, and still leaves nothing behind.
 		const archive = `${ROOT}/backups/smoke/${stored.path}`;
 		const bytes = readFileSync(archive);

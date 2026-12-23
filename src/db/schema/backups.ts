@@ -12,12 +12,13 @@ import {
 	uuid,
 } from "drizzle-orm/pg-core";
 import type { DrillCheck } from "#/config/backup-drill.ts";
+import type { BackupMemberSize } from "#/config/backup-members.ts";
 import {
 	BACKUP_DRILL_STATUSES,
 	BACKUP_KINDS,
 	BACKUP_STATUSES,
 } from "#/config/enums.ts";
-import type { CodedParams } from "#/libs/coded.ts";
+import type { CodedParams, ErrorInfo } from "#/libs/coded.ts";
 import { apps } from "./apps";
 import { servers } from "./server";
 import { teams } from "./teams";
@@ -162,8 +163,25 @@ export const backups = pgTable(
 		/** Path inside the destination. */
 		path: text("path"),
 		sizeBytes: bigint("size_bytes", { mode: "number" }),
-		/** sha256 of the archive file. */
+		/** sha256 of the archive file (as stored: encrypted when encrypted). */
 		checksum: text("checksum"),
+		/**
+		 * Archive encryption scheme (`ARCHIVE_ENCRYPTION_SCHEMES` in
+		 * #/server/services/backup/encryption.ts); null: plaintext archive
+		 * (backups made before encryption, or with it turned off). Panel
+		 * self-backups are encrypted with ENCRYPTION_KEY instead: null too.
+		 */
+		encryption: text("encryption"),
+		/** Id of the instance backup key that encrypted it (`backupKeyId`). */
+		keyId: text("key_id"),
+		/**
+		 * Members of the archive with their uncompressed sizes (from its
+		 * manifest): size anomaly checks and disk-space estimates of the
+		 * next backups. Null for backups made before it was recorded.
+		 */
+		members: jsonb("members").$type<BackupMemberSize[]>(),
+		/** Problems of a successful backup (e.g. a member that shrank). */
+		warnings: jsonb("warnings").$type<ErrorInfo[]>(),
 		durationMs: integer("duration_ms"),
 		error: text("error"),
 		/** Coded form of the error (see `ErrorInfo` in #/libs/coded.ts). */

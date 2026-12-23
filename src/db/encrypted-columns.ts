@@ -106,6 +106,12 @@ export const encryptedColumns: EncryptedColumns[] = [
 		columns: [notificationChannels.configEncrypted],
 	},
 	{
+		// Secret settings, and the backup keyring that encrypts app backup
+		// archives (one `{encrypted}` row per key, `backup.archiveKeys.<id>`,
+		// plus the legacy single-key row `backup.archiveKey`;
+		// features/backups/backup-key): every row is re-encrypted on rotation,
+		// so older archives stay readable. `{plain}` rows (the current-key
+		// pointer, the recovery kit flag) are left as they are.
 		table: settings,
 		id: settings.key,
 		columns: [],

@@ -252,7 +252,9 @@ export function logWarning(ctx: JobLogger, error: unknown): void {
  * What a failed command throws: a coded step whose only param is the
  * command's output, or a builder for codes with more params.
  */
-export type CommandFailure = DetailErrorCode | ((detail: string) => AppError);
+export type CommandFailure =
+	| DetailErrorCode
+	| ((detail: string, exitCode: number) => AppError);
 
 /**
  * Run a command streaming its output to the job log; a non-zero exit
@@ -263,10 +265,16 @@ export async function run(
 	ctx: JobContext,
 	command: string,
 	failure: CommandFailure,
-	options: { quiet?: boolean; timeoutMs?: number } = {},
+	options: {
+		quiet?: boolean;
+		timeoutMs?: number;
+		/** Written to the command's stdin (e.g. a key: never in argv or logs). */
+		input?: string;
+	} = {},
 ): Promise<string> {
 	const result = await executor.exec(command, {
 		timeoutMs: options.timeoutMs,
+		...(options.input !== undefined ? { input: options.input } : {}),
 		signal: ctx.signal,
 		onStdout: options.quiet ? undefined : (chunk) => ctx.log(chunk),
 		onStderr: options.quiet ? undefined : (chunk) => ctx.log(chunk),
@@ -274,7 +282,7 @@ export async function run(
 	if (result.exitCode !== 0) {
 		const detail = result.stderr || result.stdout || `exit ${result.exitCode}`;
 		throw typeof failure === "function"
-			? failure(detail)
+			? failure(detail, result.exitCode)
 			: commandError(failure, detail);
 	}
 	return result.stdout;

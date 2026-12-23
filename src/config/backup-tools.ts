@@ -15,6 +15,8 @@ export const BACKUP_TOOLS_PACKAGES = [
 	"findutils",
 	// getfattr/setfattr: storage metadata checks and repairs (plugins).
 	"attr",
+	// Archive encryption (`openssl enc`, see backup/encryption.ts).
+	"openssl",
 ] as const;
 
 /**

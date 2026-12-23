@@ -187,6 +187,17 @@ export const notificationEvents: EventDefinition[] = [
 		defaultEnabled: true,
 	},
 	{
+		id: "backup.size_anomaly",
+		label: msg({ id: "Backup much smaller than usual" }),
+		category: "backups",
+		severity: "warning",
+		title: msg({ id: "Backup smaller than usual: {target}" }),
+		body: msg({
+			id: "The backup of {target} from {date} finished, but {count, plural, one {# part of it looks} other {# parts of it look}} incomplete: {warning}",
+		}),
+		defaultEnabled: true,
+	},
+	{
 		id: "backup.drill_failed",
 		label: msg({ id: "Restore drill failed" }),
 		category: "backups",
