@@ -250,6 +250,9 @@ INSERT INTO shop.` + "`we``ird (t)`" + String.raw` VALUES (1, '),('), (2, '\\'),
 			const lines = [
 				...Array.from({ length: 1500 }, (_, i) => `SET k${i} v${i}`),
 				...Array.from({ length: 20 }, (_, i) => `SET ttl${i} x EX 86400`),
+				// Short-lived: in the snapshot, expired (reclaimed or not) by
+				// the time the drill's server counts its keys.
+				...Array.from({ length: 30 }, (_, i) => `SET short${i} x EX 12`),
 				"SELECT 2",
 				...Array.from({ length: 250 }, (_, i) => `HSET h${i} f ${i}`),
 			];
@@ -262,11 +265,12 @@ INSERT INTO shop.` + "`we``ird (t)`" + String.raw` VALUES (1, '),('), (2, '\\'),
 			const keys = (drill.checks ?? []).find(
 				(c) => c.kind === "database" && c.name === "keys",
 			);
-			expect(keys).toMatchObject({
-				status: "passed",
-				expected: { keys: 1770 },
-				actual: { keys: 1770 },
-			});
+			expect(keys).toMatchObject({ status: "passed" });
+			// 1770 keys without a short TTL must all be there; the 30 others
+			// may or may not be.
+			const loaded = keys?.actual?.keys ?? -1;
+			expect(loaded).toBeGreaterThanOrEqual(1770);
+			expect(loaded).toBeLessThanOrEqual(1800);
 		},
 	);
 
@@ -292,6 +296,8 @@ const app = db.getSiblingDB("app");
 app.items.insertMany(Array.from({ length: 3000 }, (_, i) => ({ i, s: "),(" })));
 app.getCollection("we ird").insertMany([{ a: 1 }, { a: 2 }]);
 app.createView("v", "items", [{ $match: { i: { $lt: 5 } } }]);
+app.sessions.createIndex({ at: 1 }, { expireAfterSeconds: 0 });
+app.sessions.insertMany(Array.from({ length: 50 }, () => ({ at: new Date(Date.now() + 3600000) })));
 db.getSiblingDB("other").small.insertOne({ x: 1 });
 print("seeded");`);
 			const { backup, backupLog, drill, drillLog } = await backupAndDrill(
@@ -301,7 +307,7 @@ print("seeded");`);
 			log(`mongodb recorded counts: ${JSON.stringify(counts)}`);
 			log(`mongodb drill ${drill.status}:\n${summary(drill.checks ?? [])}`);
 			if (drill.status !== "passed") throw new Error(drillLog);
-			expect(backupLog).toContain("Counted 3 collections around the dump");
+			expect(backupLog).toContain("Counted 4 collections around the dump");
 			expect(counts).toMatchObject({ method: "estimated", changed: [] });
 			const collections = (drill.checks ?? []).filter(
 				(c) => c.kind === "collection",
@@ -313,9 +319,16 @@ print("seeded");`);
 					["app", "items", "passed", 3000],
 					["app", "we ird", "passed", 2],
 					["other", "small", "passed", 1],
+					["app", "sessions", "passed", 50],
 				]),
 			);
-			expect(collections).toHaveLength(3);
+			expect(collections).toHaveLength(4);
+			expect(counts?.items).toEqual(
+				expect.arrayContaining([
+					{ scope: "app", name: "sessions", count: 50, ttl: true },
+					{ scope: "app", name: "items", count: 3000 },
+				]),
+			);
 
 			// A recorded count that does not match: the drill fails.
 			const { db } = await import("#/db/index.ts");
@@ -330,8 +343,15 @@ print("seeded");`);
 									...member,
 									counts: {
 										...member.counts,
+										// items: one more than restored (fails);
+										// sessions (TTL): ten more, as if ten
+										// expired since the backup (passes).
 										items: member.counts.items.map((item) =>
-											item.name === "items" ? { ...item, count: 3001 } : item,
+											item.name === "items"
+												? { ...item, count: 3001 }
+												: item.name === "sessions"
+													? { ...item, count: 60 }
+													: item,
 										),
 									},
 								}
@@ -351,6 +371,13 @@ print("seeded");`);
 				expected: { documents: 3001 },
 				actual: { documents: 3000 },
 				reason: { code: "DRILL_DOCUMENTS_MISMATCH" },
+			});
+			expect(
+				(again.drill.checks ?? []).find((c) => c.name === "sessions"),
+			).toMatchObject({
+				status: "passed",
+				expected: { documents: 60 },
+				actual: { documents: 50 },
 			});
 		},
 	);
