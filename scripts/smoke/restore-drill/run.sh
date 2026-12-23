@@ -51,5 +51,6 @@ docker run --rm --name "$prefix-runner" \
 	-w "$repo" \
 	-e SMOKE_PREFIX="$prefix" \
 	-e KEEP="$keep" \
+	-e ENGINES="${ENGINES:-}" \
 	"$prefix-runner:1" \
 	sh -c 'bun install --frozen-lockfile >/dev/null && node node_modules/vitest/vitest.mjs run --config scripts/smoke/restore-drill/vitest.config.ts "$@"' sh "$@"
