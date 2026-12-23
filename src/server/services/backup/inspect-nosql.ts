@@ -345,7 +345,7 @@ export function sqliteFactsScript(
 	options: { wal: boolean },
 ): string {
 	const open = options.wal
-		? String.raw`db="file:$1?mode=ro&immutable=1"
+		? `db="file:$1?mode=ro&immutable=1"
 if [ -s "$1-wal" ]; then
   t=$(mktemp -d) || exit 1
   trap 'rm -rf "$t"' EXIT
@@ -353,7 +353,7 @@ if [ -s "$1-wal" ]; then
   [ ! -f "$1-shm" ] || cp "$1-shm" "$t/d.db-shm" || rm -f "$t/d.db-shm"
   db="file:$t/d.db?mode=ro"
 fi`
-		: String.raw`db="file:$1?mode=ro&immutable=1"`;
+		: `db="file:$1?mode=ro&immutable=1"`;
 	return String.raw`command -v ${bin} >/dev/null 2>&1 || { echo MISSING; echo END; exit 0; }
 ${open}
 list=$(${bin} -batch -noheader "$db" "SELECT CASE WHEN sql LIKE 'CREATE VIRTUAL TABLE%' THEN 'V ' WHEN instr(name, char(10)) OR instr(name, char(13)) THEN 'U ' ELSE 'Q ' END || hex(name) || ' SELECT count(*) FROM \"' || replace(name, '\"', '\"\"') || '\";' FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\' ORDER BY name;") || exit 1

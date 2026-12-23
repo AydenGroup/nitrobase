@@ -259,7 +259,10 @@ export function compareTables(
  * last ending in `;`. Each of those lines gets the same steps 2 and 3.
  *
  * Any line that does not fit is printed as unparsed (`X`): that table
- * falls back to "has rows" rather than a count that could be wrong.
+ * falls back to "has rows" rather than a count that could be wrong. So is
+ * any other `INSERT`/`REPLACE` (`INSERT IGNORE`, `REPLACE INTO`): `X ?`
+ * when its table name cannot be read, and then no table of that database
+ * claims an exact count (`complete` is false).
  * Prints `U <USE line>`, `T <CREATE line>`, `R <rows> <table>`, `X <table>`.
  * No single quote in the program (it is inside `sh` quotes): `\047`.
  */
@@ -280,13 +283,18 @@ pend != "" { print "X " pend; pend = "" }
 /^INSERT INTO ${BT}/ {
   if (!match($0, /^INSERT INTO ${BT}([^${BT}]|${BT}${BT})*${BT}/)) { print "X " substr($0, 13, 400); next }
   name = substr($0, 13, RLENGTH - 12)
-  if (!match($0, /^INSERT INTO ${BT}([^${BT}]|${BT}${BT})*${BT}( \(${BT}([^${BT}]|${BT}${BT})*${BT}(,${BT}([^${BT}]|${BT}${BT})*${BT})*\))? VALUES( |$)/)) { print "X " name; next }
+  if (!match($0, /^INSERT INTO ${BT}([^${BT}]|${BT}${BT})*${BT}( \(${BT}([^${BT}]|${BT}${BT})*${BT}(, ?${BT}([^${BT}]|${BT}${BT})*${BT})*\))? VALUES( |$)/)) { print "X " name; next }
   rest = substr($0, RLENGTH + 1)
   if (rest == "") { pend = name; rows = 0; next }
   gsub(/\\./, "", rest)
   gsub(str, "", rest)
   if (rest !~ (tuples ";$")) { print "X " name; next }
   print "R " gsub(/\(/, "", rest) " " name
+  next
+}
+/^(INSERT|REPLACE)/ {
+  if (match($0, /INTO ${BT}([^${BT}]|${BT}${BT})*${BT}/)) print "X " substr($0, RSTART + 5, RLENGTH - 5)
+  else print "X ?"
 }
 END { if (pend != "") print "X " pend }' "$1"`;
 
@@ -311,6 +319,8 @@ export function parseMysqlExpected(output: string): {
 	const byKey = new Map<string, ExpectedTable>();
 	/** Rows inserted per table; null once a line could not be counted. */
 	const inserted = new Map<string, number | null>();
+	/** Databases holding rows of a table whose name could not be read. */
+	const unnamedRows = new Set<string>();
 	let db: string | null = null;
 	let complete = true;
 	for (const line of output.split("\n")) {
@@ -333,8 +343,15 @@ export function parseMysqlExpected(output: string): {
 			}
 		} else if (line.startsWith("R ") || line.startsWith("X ")) {
 			const match = /^R (\d+) (.*)$/.exec(line);
-			const ident = readIdentifier(match ? match[2] : line.slice(2), "`");
-			if (!ident) continue;
+			const ident =
+				line === "X ?"
+					? null
+					: readIdentifier(match ? match[2] : line.slice(2), "`");
+			if (!ident) {
+				unnamedRows.add(db ?? "");
+				complete = false;
+				continue;
+			}
 			const key = tableKey(db ?? "", "", ident.name);
 			const before = inserted.has(key) ? inserted.get(key) : 0;
 			inserted.set(
@@ -350,9 +367,15 @@ export function parseMysqlExpected(output: string): {
 		.map(([key, table]) => {
 			const rows = inserted.has(key) ? inserted.get(key) : 0;
 			// A line that could not be counted: "has rows", not a guess.
-			return rows === null || rows === undefined
-				? { ...table, hasRows: true }
-				: { ...table, rows };
+			if (rows === null || rows === undefined) {
+				return { ...table, hasRows: true };
+			}
+			// Rows of some table of this database were not read: no exact
+			// count (presence only).
+			if (unnamedRows.has(table.db ?? "")) {
+				return rows > 0 ? { ...table, hasRows: true } : table;
+			}
+			return { ...table, rows };
 		});
 	return { tables, complete };
 }

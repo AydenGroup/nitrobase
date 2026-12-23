@@ -275,12 +275,40 @@ describe("mysql dump facts", () => {
 				"X `bad`",
 				"X `bad`",
 				"R 1 `after`",
+				// Column lists with or without a space after the comma.
+				"R 2 `cols`",
+				"R 1 `cols`",
+				// INSERT IGNORE / REPLACE INTO: not counted, never silent.
+				"X `ign`",
+				"X `ign`",
 			]);
 			expect(parseMysqlExpected(run.stdout).tables).toEqual([
 				{ db: "shop", schema: "shop", table: "items", rows: 4 },
 				{ db: "shop", schema: "shop", table: "we`ird (t)", rows: 3 },
 				{ db: "shop", schema: "shop", table: "bad", hasRows: true },
 				{ db: "shop", schema: "shop", table: "after", rows: 1 },
+				{ db: "shop", schema: "shop", table: "cols", rows: 3 },
+				{ db: "shop", schema: "shop", table: "ign", hasRows: true },
+			]);
+		},
+	);
+
+	it.skipIf(spawnSync("sh", ["-c", "command -v awk"]).status !== 0)(
+		"an insert whose table name cannot be read: no exact count in that database",
+		() => {
+			const run = spawnSync(
+				"sh",
+				["-c", MYSQL_EXPECTED_SCRIPT, "sh", fixture("mysql-unquoted.sql")],
+				{ encoding: "utf8" },
+			);
+			expect(run.status).toBe(0);
+			expect(run.stdout).toContain("X ?\n");
+			const parsed = parseMysqlExpected(run.stdout);
+			expect(parsed.complete).toBe(false);
+			expect(parsed.tables).toEqual([
+				{ db: "shop", schema: "shop", table: "named", hasRows: true },
+				{ db: "shop", schema: "shop", table: "empty" },
+				{ db: "other", schema: "other", table: "kept", rows: 1 },
 			]);
 		},
 	);

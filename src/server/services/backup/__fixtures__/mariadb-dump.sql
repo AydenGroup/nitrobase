@@ -26,3 +26,9 @@ INSERT INTO `bad` VALUES
 CREATE TABLE `after` (`a` int);
 INSERT INTO `after` VALUES
 (1);
+CREATE TABLE `cols` (`a` int, `b` int);
+INSERT INTO `cols` (`a`, `b`) VALUES (1,2),(3,4);
+INSERT INTO `cols` (`a`,`b`) VALUES (5,6);
+CREATE TABLE `ign` (`a` int);
+INSERT IGNORE INTO `ign` VALUES (1),(2);
+REPLACE INTO `ign` VALUES (3);
