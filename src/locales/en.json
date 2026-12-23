@@ -1,4 +1,6 @@
 {
+	"Append-only: {appName} never deletes backups here. Old ones are pruned by the bucket's lifecycle rules.": "Append-only: {appName} never deletes backups here. Old ones are pruned by the bucket's lifecycle rules.",
+	"Past retention on an append-only destination: {appName} did not delete the archive, the bucket's lifecycle rules may have removed it already.": "Past retention on an append-only destination: {appName} did not delete the archive, the bucket's lifecycle rules may have removed it already.",
 	"Umami": "Umami",
 	"Privacy-friendly, cookie-free web analytics (Google Analytics alternative), on Postgres.": "Privacy-friendly, cookie-free web analytics (Google Analytics alternative), on Postgres.",
 	"Umami release (image tag)": "Umami release (image tag)",
@@ -355,7 +357,6 @@
 	"No destinations yet": "No destinations yet",
 	"Add a destination, test it, then schedule backups from each app's Backups tab.": "Add a destination, test it, then schedule backups from each app's Backups tab.",
 	"not off-site": "not off-site",
-	"Append-only: Nitrobase never deletes backups here. Old ones are pruned by the bucket's lifecycle rules.": "Append-only: Nitrobase never deletes backups here. Old ones are pruned by the bucket's lifecycle rules.",
 	"append-only": "append-only",
 	"Backups": "Backups",
 	"OK from {server}; the key can delete": "OK from {server}; the key can delete",
@@ -3224,7 +3225,6 @@
 	"Secondary copy of the backup on {destination} (same archive and checksum). Restore, verify and drills can use either.": "Secondary copy of the backup on {destination} (same archive and checksum). Restore, verify and drills can use either.",
 	"Secondary copy (same archive and checksum). Its primary backup is gone: restore from this copy.": "Secondary copy (same archive and checksum). Its primary backup is gone: restore from this copy.",
 	"copy": "copy",
-	"Past retention on an append-only destination: Nitrobase did not delete the archive, the bucket's lifecycle rules may have removed it already.": "Past retention on an append-only destination: Nitrobase did not delete the archive, the bucket's lifecycle rules may have removed it already.",
 	"expired": "expired",
 	"Encrypted with the instance backup key {keyId}. Restore, verify and drills decrypt it on the server; a downloaded archive needs the recovery kit (Backups, instance admins).": "Encrypted with the instance backup key {keyId}. Restore, verify and drills decrypt it on the server; a downloaded archive needs the recovery kit (Backups, instance admins).",
 	"encrypted": "encrypted",

@@ -206,7 +206,8 @@ function Destinations() {
 												multiline
 												w={320}
 												label={i18n._(
-													"Append-only: Nitrobase never deletes backups here. Old ones are pruned by the bucket's lifecycle rules.",
+													"Append-only: {appName} never deletes backups here. Old ones are pruned by the bucket's lifecycle rules.",
+													{ appName: APP_NAME },
 												)}
 											>
 												<Badge variant="outline" color="teal" size="sm">

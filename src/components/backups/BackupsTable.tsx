@@ -228,7 +228,8 @@ export const BackupsTable: React.FC<{
 							multiline
 							w={320}
 							label={i18n._(
-								"Past retention on an append-only destination: Nitrobase did not delete the archive, the bucket's lifecycle rules may have removed it already.",
+								"Past retention on an append-only destination: {appName} did not delete the archive, the bucket's lifecycle rules may have removed it already.",
+								{ appName: APP_NAME },
 							)}
 						>
 							<Badge size="xs" variant="outline" color="gray">
