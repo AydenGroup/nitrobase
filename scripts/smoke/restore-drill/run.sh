@@ -10,6 +10,7 @@
 #
 #   scripts/smoke/restore-drill/run.sh            # run, then remove everything
 #   KEEP=1 scripts/smoke/restore-drill/run.sh     # keep it all for inspection
+#   scripts/smoke/restore-drill/run.sh backup-copies   # one smoke file only
 #
 # Creates and removes only <prefix>-* resources (SMOKE_PREFIX, default
 # drill-smoke) and the apps the smoke deploys. Pulled images are kept.
@@ -51,4 +52,4 @@ docker run --rm --name "$prefix-runner" \
 	-e SMOKE_PREFIX="$prefix" \
 	-e KEEP="$keep" \
 	"$prefix-runner:1" \
-	sh -c 'bun install --frozen-lockfile >/dev/null && node node_modules/vitest/vitest.mjs run --config scripts/smoke/restore-drill/vitest.config.ts'
+	sh -c 'bun install --frozen-lockfile >/dev/null && node node_modules/vitest/vitest.mjs run --config scripts/smoke/restore-drill/vitest.config.ts "$@"' sh "$@"
