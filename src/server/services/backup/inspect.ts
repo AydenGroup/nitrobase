@@ -254,25 +254,41 @@ export function compareTables(
  *    or quote inside a tuple (mysqldump writes literals only: numbers,
  *    NULL, 0x.., strings): the rows are its `(`s.
  *
+ * MariaDB 11 `mariadb-dump` writes the same statement over several lines:
+ * a bare ``INSERT INTO `t` VALUES`` and then one `(...),` per line, the
+ * last ending in `;`. Each of those lines gets the same steps 2 and 3.
+ *
  * Any line that does not fit is printed as unparsed (`X`): that table
  * falls back to "has rows" rather than a count that could be wrong.
  * Prints `U <USE line>`, `T <CREATE line>`, `R <rows> <table>`, `X <table>`.
  * No single quote in the program (it is inside `sh` quotes): `\047`.
  */
 export const MYSQL_EXPECTED_SCRIPT = String.raw`awk '
-BEGIN { sq = "\047"; str = sq "[^" sq "]*" sq }
+BEGIN { sq = "\047"; str = sq "[^" sq "]*" sq; tuples = "^\\([^()\047]*\\)(,\\([^()\047]*\\))*" }
+pend != "" && /^\(/ {
+  rest = $0
+  gsub(/\\./, "", rest)
+  gsub(str, "", rest)
+  if (rest !~ (tuples "[,;]$")) { print "X " pend; pend = ""; next }
+  rows += gsub(/\(/, "", rest)
+  if (rest ~ /;$/) { print "R " rows " " pend; pend = "" }
+  next
+}
+pend != "" { print "X " pend; pend = "" }
 /^USE ${BT}/ { print "U " $0; next }
 /^CREATE TABLE / { print "T " $0; next }
 /^INSERT INTO ${BT}/ {
   if (!match($0, /^INSERT INTO ${BT}([^${BT}]|${BT}${BT})*${BT}/)) { print "X " substr($0, 13, 400); next }
   name = substr($0, 13, RLENGTH - 12)
-  if (!match($0, /^INSERT INTO ${BT}([^${BT}]|${BT}${BT})*${BT}( \(${BT}([^${BT}]|${BT}${BT})*${BT}(,${BT}([^${BT}]|${BT}${BT})*${BT})*\))? VALUES /)) { print "X " name; next }
+  if (!match($0, /^INSERT INTO ${BT}([^${BT}]|${BT}${BT})*${BT}( \(${BT}([^${BT}]|${BT}${BT})*${BT}(,${BT}([^${BT}]|${BT}${BT})*${BT})*\))? VALUES( |$)/)) { print "X " name; next }
   rest = substr($0, RLENGTH + 1)
+  if (rest == "") { pend = name; rows = 0; next }
   gsub(/\\./, "", rest)
   gsub(str, "", rest)
-  if (rest !~ /^\([^()\047]*\)(,\([^()\047]*\))*;$/) { print "X " name; next }
+  if (rest !~ (tuples ";$")) { print "X " name; next }
   print "R " gsub(/\(/, "", rest) " " name
-}' "$1"`;
+}
+END { if (pend != "") print "X " pend }' "$1"`;
 
 /** Not compared: the server's own schemas (MySQL 8 refuses to replace some). */
 const MYSQL_SYSTEM_SCHEMAS = new Set([

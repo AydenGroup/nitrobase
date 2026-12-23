@@ -252,6 +252,38 @@ describe("mysql dump facts", () => {
 			]);
 		},
 	);
+
+	it.skipIf(spawnSync("sh", ["-c", "command -v awk"]).status !== 0)(
+		"counts MariaDB 11 inserts written one row per line",
+		() => {
+			const run = spawnSync(
+				"sh",
+				["-c", MYSQL_EXPECTED_SCRIPT, "sh", fixture("mariadb-dump.sql")],
+				{ encoding: "utf8" },
+			);
+			expect(run.status).toBe(0);
+			expect(
+				run.stdout
+					.trim()
+					.split("\n")
+					.filter((line) => !line.startsWith("T ")),
+			).toEqual([
+				"U USE `shop`;",
+				"R 3 `items`",
+				"R 1 `items`",
+				"R 3 `we``ird (t)`",
+				"X `bad`",
+				"X `bad`",
+				"R 1 `after`",
+			]);
+			expect(parseMysqlExpected(run.stdout).tables).toEqual([
+				{ db: "shop", schema: "shop", table: "items", rows: 4 },
+				{ db: "shop", schema: "shop", table: "we`ird (t)", rows: 3 },
+				{ db: "shop", schema: "shop", table: "bad", hasRows: true },
+				{ db: "shop", schema: "shop", table: "after", rows: 1 },
+			]);
+		},
+	);
 });
 
 describe("strategy inspect commands", () => {
