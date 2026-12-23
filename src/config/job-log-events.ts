@@ -891,8 +891,44 @@ export const jobLogEvents = {
 	"backup.retention_failed": warning<{ path: string; detail: string }>(
 		msg({ id: "Warning: could not delete {path}: {detail}" }),
 	),
+	"backup.retention_server_missing": warning<{ path: string }>(
+		msg({
+			id: "Warning: kept {path} past retention: it is in a server folder on a server that is gone or not ready",
+		}),
+	),
 	"backup.retention_removed": info<{ path: string }>(
 		msg({ id: "Retention: removed {path}" }),
+	),
+	"backup.retention_expired": info<{ path: string; destination: string }>(
+		msg({
+			id: "Retention: {path} is past retention; {destination} is append-only, so it is left to the bucket's lifecycle rules",
+		}),
+	),
+	"backup.retention_error": warning<{
+		destination: string;
+		error: CodedValue;
+	}>(
+		msg({
+			id: "Warning: retention on {destination} could not run (the backup is stored): {error}",
+		}),
+	),
+	"backup.copy_skipped": info(
+		msg({
+			id: "Not copied to the secondary destination: a backup taken before another operation is not delayed by a second upload",
+		}),
+	),
+	"backup.copying": info<{ destination: string }>(
+		msg({
+			id: "Copying the archive to the secondary destination {destination}...",
+		}),
+	),
+	"backup.copy_stored": success<{ destination: string; key: string }>(
+		msg({ id: "Copy stored on {destination} as {key}" }),
+	),
+	"backup.copy_failed": warning<{ destination: string; error: CodedValue }>(
+		msg({
+			id: "Warning: the copy to {destination} failed (the backup itself is stored): {error}",
+		}),
 	),
 	"self_backup.dumping": info(msg({ id: "Dumping the {appName} database..." })),
 	"self_backup.checksum": info<{ sha256: string }>(

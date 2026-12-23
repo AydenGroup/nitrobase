@@ -1,3 +1,5 @@
+import type { MessageDescriptor } from "@lingui/core";
+import { msg } from "@lingui/core/macro";
 import { useLingui } from "@lingui/react";
 import {
 	ActionIcon,
@@ -11,7 +13,13 @@ import {
 } from "@mantine/core";
 import { modals } from "@mantine/modals";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, Lock, MoreHorizontal, TriangleAlert } from "lucide-react";
+import {
+	Copy,
+	Download,
+	Lock,
+	MoreHorizontal,
+	TriangleAlert,
+} from "lucide-react";
 import { useState } from "react";
 import { AppJobDrawer } from "#/components/apps/AppJobDrawer";
 import { useCan } from "#/components/teams/useCan";
@@ -36,10 +44,23 @@ import type { BackupDTO } from "#/features/backups/schema.ts";
 import { errorInfo, errorText } from "#/libs/coded.ts";
 import { LocalizedLink } from "#/libs/i18n.ts";
 import { formatBytes, formatDate, formatDuration } from "#/libs/intl.ts";
+import type { RetentionReason } from "#/server/services/backup/retention.ts";
 import { toneColors } from "#/theme/tokens.ts";
 import { DrillResultModal } from "./DrillResultModal";
 import { DrillStartModal } from "./DrillStartModal";
 import { RestoreModal } from "./RestoreModal";
+
+/** Why retention keeps a backup ("kept because"). */
+const retentionReasonLabels = {
+	newest: msg({ id: "the newest backup" }),
+	last: msg({ id: "keep the last N" }),
+	days: msg({ id: "keep for N days" }),
+	daily: msg({ id: "daily" }),
+	weekly: msg({ id: "weekly" }),
+	monthly: msg({ id: "monthly" }),
+	drill: msg({ id: "the newest backup that passed a restore drill" }),
+	verified: msg({ id: "the newest verified backup" }),
+} satisfies Record<RetentionReason, MessageDescriptor>;
 
 /** Backup runs with download, restore and delete. */
 export const BackupsTable: React.FC<{
@@ -87,9 +108,14 @@ export const BackupsTable: React.FC<{
 			centered: true,
 			children: (
 				<Text size="sm">
-					{i18n._("The archive is deleted from {destination}.", {
-						destination: backup.destinationName ?? "",
-					})}
+					{backup.destinationAppendOnly
+						? i18n._(
+								"{destination} is append-only: only the record is removed. The archive stays until the bucket's lifecycle rules remove it.",
+								{ destination: backup.destinationName ?? "" },
+							)
+						: i18n._("The archive is deleted from {destination}.", {
+								destination: backup.destinationName ?? "",
+							})}
 				</Text>
 			),
 			labels: { confirm: i18n._("Delete"), cancel: i18n._("Cancel") },
@@ -102,14 +128,40 @@ export const BackupsTable: React.FC<{
 			key: "created",
 			header: i18n._("Created"),
 			sortValue: (row) => new Date(row.createdAt),
-			render: (row) => (
-				<Text size="sm">
-					{formatDate(i18n.locale, row.createdAt, {
-						dateStyle: "medium",
-						timeStyle: "short",
-					})}
-				</Text>
-			),
+			render: (row) => {
+				const date = (
+					<Text size="sm">
+						{formatDate(i18n.locale, row.createdAt, {
+							dateStyle: "medium",
+							timeStyle: "short",
+						})}
+					</Text>
+				);
+				if (!row.keptBecause) return date;
+				return (
+					<Tooltip
+						multiline
+						w={320}
+						label={
+							row.keptBecause.length
+								? i18n._("Kept by retention: {reasons}", {
+										reasons: row.keptBecause
+											.map((reason) => i18n._(retentionReasonLabels[reason]))
+											.join(", "),
+									})
+								: row.destinationAppendOnly
+									? i18n._(
+											"Past retention: marked expired at the next backup of this schedule, and kept on the append-only destination.",
+										)
+									: i18n._(
+											"Past retention: removed at the next backup of this schedule.",
+										)
+						}
+					>
+						{date}
+					</Tooltip>
+				);
+			},
 		},
 		...(showApp
 			? [
@@ -148,6 +200,46 @@ export const BackupsTable: React.FC<{
 						<Badge size="xs" variant="outline">
 							{APP_NAME}
 						</Badge>
+					)}
+					{row.copyOf && (
+						<Tooltip
+							multiline
+							w={320}
+							label={(() => {
+								const primary = backups.find((item) => item.id === row.copyOf);
+								return primary
+									? i18n._(
+											"Secondary copy of the backup on {destination} (same archive and checksum). Restore, verify and drills can use either.",
+											{ destination: primary.destinationName ?? "" },
+										)
+									: i18n._(
+											"Secondary copy (same archive and checksum). Its primary backup is gone: restore from this copy.",
+										);
+							})()}
+						>
+							<Badge
+								size="xs"
+								variant="light"
+								color="indigo"
+								leftSection={<Copy size={10} />}
+							>
+								{i18n._("copy")}
+							</Badge>
+						</Tooltip>
+					)}
+					{row.expiredAt && (
+						<Tooltip
+							multiline
+							w={320}
+							label={i18n._(
+								"Past retention on an append-only destination: {appName} did not delete the archive, the bucket's lifecycle rules may have removed it already.",
+								{ appName: APP_NAME },
+							)}
+						>
+							<Badge size="xs" variant="outline" color="gray">
+								{i18n._("expired")}
+							</Badge>
+						</Tooltip>
 					)}
 					{row.encryption && (
 						<Tooltip

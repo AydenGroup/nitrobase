@@ -332,6 +332,8 @@ export async function runMove(
 				trigger: "manual",
 				deploymentId: ctx.deploymentId,
 				keepStopped: true,
+				// The source is frozen from here on: no second upload.
+				secondaryCopy: false,
 			},
 			ctx,
 		);

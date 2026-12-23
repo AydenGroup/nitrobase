@@ -34,9 +34,13 @@ import { buildTar } from "#/server/services/supabase/edge-functions.ts";
 import { requireSecret } from "#/utils/env.ts";
 import { AppError, internalError } from "#/utils/error.ts";
 import { ensureBackupKey } from "./backup-key.server";
-import { applyRetention } from "./backups.server";
+import {
+	copyPolicy,
+	copyToSecondary,
+	retentionBestEffort,
+} from "./backups.server";
 import { getDestinationRow, pickServer } from "./destinations.server";
-import { newWorkDir, openRclone } from "./rclone.server";
+import { newWorkDir, openRclone, type RcloneSession } from "./rclone.server";
 
 /**
  * Nitrobase self-backup: `pg_dump` of the panel database plus a manifest,
@@ -197,8 +201,40 @@ export async function performPanelBackup(
 			command: `openssl enc -d -aes-256-cbc -pbkdf2 -md sha256 -iter ${config.SELF_BACKUP_PBKDF2_ITERATIONS} -pass env:ENCRYPTION_KEY`,
 		});
 		if (input.policyId) {
-			await applyRetention(input.policyId, session, ctx);
+			await retentionBestEffort(
+				input.policyId,
+				destination,
+				session,
+				server.id,
+				ctx,
+				ctx,
+			);
 		}
+		const [done] = await db
+			.select()
+			.from(backups)
+			.where(eq(backups.id, row.id))
+			.limit(1);
+		// Best effort: the backup is stored and recorded already.
+		await copyPolicy(null, destination.id, input.policyId)
+			.then((policy) =>
+				copyToSecondary(
+					{
+						executor,
+						primary: done,
+						primaryDestination: destination,
+						primarySession: session as RcloneSession,
+						archiveFile: "archive.enc",
+						policy,
+						actor: input.actor,
+						target: APP_NAME,
+					},
+					ctx,
+				),
+			)
+			.catch((error: unknown) =>
+				console.error("[self-backup] secondary copy failed", error),
+			);
 	} catch (error) {
 		const safe = session ? redactError(error, session.redact) : error;
 		await db

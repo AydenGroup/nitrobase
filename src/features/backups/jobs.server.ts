@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, isNull } from "drizzle-orm";
 import { destinationCapabilities } from "#/config/backup-drivers.ts";
 import { jobTitle } from "#/config/job-titles.ts";
 import { db } from "#/db/index.ts";
@@ -107,7 +107,8 @@ export async function getAppBackupSummary(
 				sizeBytes: backups.sizeBytes,
 			})
 			.from(backups)
-			.where(eq(backups.appId, app.id))
+			// Secondary copies are not runs of the app (no downtime of their own).
+			.where(and(eq(backups.appId, app.id), isNull(backups.copyOf)))
 			.orderBy(desc(backups.createdAt))
 			.limit(20),
 	]);
@@ -206,6 +207,8 @@ export async function backupFirstStep(
 				destination,
 				trigger: "manual",
 				deploymentId: ctx.deploymentId,
+				// The operation waits for this backup: no second upload.
+				secondaryCopy: false,
 			},
 			ctx,
 		);

@@ -592,6 +592,7 @@ export interface ErrorParamsMap
 	BACKUP_PACK_FAILED: { detail: string };
 	BACKUP_DISK_SPACE: { needed: CodedValue; free: CodedValue };
 	BACKUP_DISK_SPACE_PACK: { needed: CodedValue; free: CodedValue };
+	BACKUP_COPY_DISK_SPACE: { needed: CodedValue; free: CodedValue };
 	BACKUP_TOOLS_NO_OPENSSL: { image: string };
 	BACKUP_KEY_INVALID: Record<never, never>;
 	BACKUP_KEY_CURRENT_MISSING: { keyId: string };
@@ -610,6 +611,10 @@ export interface ErrorParamsMap
 	};
 	BACKUP_MEMBER_MISSING: { kind: CodedValue; member: string };
 	BACKUP_DELETE_FAILED: { detail: string };
+	BACKUP_COPY_FAILED: { destination: string; reason: CodedValue };
+	BACKUP_SECONDARY_SAME: Record<never, never>;
+	BACKUP_SECONDARY_SAME_REMOTE: { destination: string };
+	BACKUP_COPY_STAGE_FAILED: { detail: string };
 	SELF_BACKUP_DUMP_FAILED: { code: number; detail: string };
 	BACKUP_POLICY_CRON_INVALID: { cron: string };
 	BACKUP_POLICY_TOO_FREQUENT: { minutes: number };
@@ -2487,6 +2492,9 @@ export const errorCodes = {
 	BACKUP_DISK_SPACE: msg({
 		id: "Not enough free disk space on the server for this backup: about {needed} needed, {free} free. Nothing was stopped. Free some space (or move the app), then back it up again.",
 	}),
+	BACKUP_COPY_DISK_SPACE: msg({
+		id: "Not enough free disk space on the server to stage the copy for the secondary destination: about {needed} needed, {free} free. The backup itself is stored.",
+	}),
 	BACKUP_DISK_SPACE_PACK: msg({
 		id: "Not enough free disk space on the server to pack this backup: about {needed} needed, {free} free. Nothing was uploaded; the services the backup stopped were started again. Free some space (or move the app), then back it up again.",
 	}),
@@ -2528,6 +2536,18 @@ export const errorCodes = {
 	}),
 	BACKUP_DELETE_FAILED: msg({
 		id: "Could not delete the archive.",
+	}),
+	BACKUP_COPY_FAILED: msg({
+		id: "Copying the archive to {destination} failed: {reason}",
+	}),
+	BACKUP_SECONDARY_SAME: msg({
+		id: "The secondary destination must differ from the primary one.",
+	}),
+	BACKUP_SECONDARY_SAME_REMOTE: msg({
+		id: "{destination} stores backups in the same place as the primary destination: a copy there is not a second copy.",
+	}),
+	BACKUP_COPY_STAGE_FAILED: msg({
+		id: "Could not stage the archive for the copy.",
 	}),
 	SELF_BACKUP_DUMP_FAILED: msg({
 		id: "pg_dump failed ({code}).",
