@@ -96,6 +96,21 @@ export function parseUploadListing(
 	return { size: object.Size, ...(known ? { hash: known } : {}) };
 }
 
+/** The listing names a directory (or nothing at all) instead of a file. */
+function listsDirectory(stdout: string): boolean {
+	try {
+		const parsed: unknown = JSON.parse(stdout);
+		const item = Array.isArray(parsed) ? parsed[0] : parsed;
+		return (
+			!!item &&
+			typeof item === "object" &&
+			(item as { IsDir?: unknown }).IsDir === true
+		);
+	} catch {
+		return false;
+	}
+}
+
 export type UploadVerdict =
 	/** Size matched; `hash` tells whether a hash was compared too. */
 	| { status: "verified"; hash: boolean }
@@ -144,6 +159,15 @@ export function judgeUpload(input: {
 			};
 		}
 		return { status: "unverified", detail: detail || `exit ${input.exitCode}` };
+	}
+	if (listsDirectory(input.stdout)) {
+		// Bucket remotes (S3, B2) answer `--stat` of a missing key with a
+		// placeholder directory and exit 0: the object is not there.
+		return {
+			status: "mismatch",
+			expected: describeUpload(expected, hash),
+			actual: "missing",
+		};
 	}
 	const actual = parseUploadListing(input.stdout, hash);
 	if (!actual) {

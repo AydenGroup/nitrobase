@@ -155,6 +155,23 @@ describe("judgeUpload", () => {
 		).toEqual({ status: "mismatch", expected: "3000 B", actual: "missing" });
 	});
 
+	it("a bucket remote's placeholder directory for a missing key is a mismatch", () => {
+		// rclone 1.71 against MinIO: exit 0, a directory with Size -1.
+		expect(
+			judgeUpload({
+				expected: { size: 3000, hash: MD5 },
+				hash: "md5",
+				exitCode: 0,
+				stdout: JSON.stringify({ Path: "", Name: "", Size: -1, IsDir: true }),
+				stderr: "",
+			}),
+		).toEqual({
+			status: "mismatch",
+			expected: `3000 B, md5 ${MD5}`,
+			actual: "missing",
+		});
+	});
+
 	it("a listing failure leaves the upload unverified (not failed)", () => {
 		for (const stderr of [
 			"Failed to lsjson: dial tcp 10.0.0.1:9000: connection refused",
