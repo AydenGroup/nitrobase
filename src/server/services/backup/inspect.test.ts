@@ -1,7 +1,10 @@
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { databaseStrategies } from "./db-strategies";
 import {
 	compareTables,
+	MYSQL_EXPECTED_SCRIPT,
 	parseMysqlActual,
 	parseMysqlExpected,
 	parsePostgresActual,
@@ -10,6 +13,8 @@ import {
 } from "./inspect";
 import { postgresStrategy } from "./strategy";
 
+const fixture = (name: string) =>
+	fileURLToPath(new URL(`./__fixtures__/${name}`, import.meta.url));
 const hex = (text: string) => Buffer.from(text, "utf8").toString("hex");
 const row = (db: string, schema: string, table: string, rows: number) =>
 	`${hex(db)} ${hex(schema)} ${hex(table)} ${rows}`;
@@ -149,55 +154,104 @@ describe("mysql dump facts", () => {
 	const expected = [
 		"U USE `shop`;",
 		"T CREATE TABLE `orders` (",
-		"I `orders`",
+		"R 3 `orders`",
+		"R 2 `orders`",
 		"T CREATE TABLE `empty` (",
 		"T CREATE TABLE IF NOT EXISTS `we``ird` (",
-		"I `we``ird`",
+		"R 1 `we``ird`",
+		"T CREATE TABLE `odd` (",
+		"R 4 `odd`",
+		"X `odd`",
 		"U USE `mysql`;",
 		"T CREATE TABLE `user` (",
-		"I `user`",
+		"R 2 `user`",
 	].join("\n");
 
-	it("lists created tables and those with inserts, system schemas left out", () => {
+	it("counts rows per table; an uncounted line falls back to has rows", () => {
 		expect(parseMysqlExpected(expected).tables).toEqual([
-			{ db: "shop", schema: "shop", table: "orders", hasRows: true },
-			{ db: "shop", schema: "shop", table: "empty", hasRows: false },
-			{ db: "shop", schema: "shop", table: "we`ird", hasRows: true },
+			{ db: "shop", schema: "shop", table: "orders", rows: 5 },
+			{ db: "shop", schema: "shop", table: "empty", rows: 0 },
+			{ db: "shop", schema: "shop", table: "we`ird", rows: 1 },
+			{ db: "shop", schema: "shop", table: "odd", hasRows: true },
 		]);
 	});
 
-	it("fails a table with inserts but no rows, and a missing one", () => {
-		const actual = parseMysqlActual(
-			[`${hex("shop").toUpperCase()}\t${hex("orders").toUpperCase()}\t0`].join(
-				"\n",
-			),
-		);
-		const checks = compareTables(parseMysqlExpected(expected), actual, {
-			scoped: false,
-		});
-		expect(checks.map((check) => [check.name, check.status])).toEqual([
-			["shop.orders", "failed"],
-			["shop.empty", "failed"],
-			["shop.we`ird", "failed"],
-		]);
-	});
-
-	it("passes when tables exist and filled ones have rows", () => {
+	it("fails a wrong count, a missing table and an emptied one", () => {
 		const line = (table: string, rows: number) =>
 			`${hex("shop").toUpperCase()}\t${hex(table).toUpperCase()}\t${rows}`;
 		const checks = compareTables(
 			parseMysqlExpected(expected),
 			parseMysqlActual(
-				[line("orders", 5), line("empty", 0), line("we`ird", 1)].join("\n"),
+				[line("orders", 4), line("empty", 1), line("odd", 0)].join("\n"),
+			),
+			{ scoped: false },
+		);
+		expect(checks.map((check) => [check.name, check.status])).toEqual([
+			["shop.orders", "failed"],
+			["shop.empty", "failed"],
+			["shop.we`ird", "failed"],
+			["shop.odd", "failed"],
+		]);
+		expect(checks[0]).toMatchObject({
+			expected: { rows: 5 },
+			actual: { rows: 4 },
+		});
+	});
+
+	it("passes exact counts", () => {
+		const line = (table: string, rows: number) =>
+			`${hex("shop").toUpperCase()}\t${hex(table).toUpperCase()}\t${rows}`;
+		const checks = compareTables(
+			parseMysqlExpected(expected),
+			parseMysqlActual(
+				[
+					line("orders", 5),
+					line("empty", 0),
+					line("we`ird", 1),
+					line("odd", 9),
+				].join("\n"),
 			),
 			{ scoped: false },
 		);
 		expect(checks.every((check) => check.status === "passed")).toBe(true);
-		expect(checks[0]).toMatchObject({
-			expected: { hasRows: true },
-			actual: { rows: 5 },
-		});
 	});
+
+	// The real awk program over a dump with strings that look like tuples
+	// (`),(`, escaped and doubled quotes, `_binary`, hex), a quoted
+	// identifier with a column list, and lines it must refuse to count.
+	it.skipIf(spawnSync("sh", ["-c", "command -v awk"]).status !== 0)(
+		"awk counts tuples, never inside strings, and refuses what it cannot read",
+		() => {
+			const run = spawnSync(
+				"sh",
+				["-c", MYSQL_EXPECTED_SCRIPT, "sh", fixture("mysql-dump.sql")],
+				{ encoding: "utf8" },
+			);
+			expect(run.status).toBe(0);
+			expect(run.stdout.trim().split("\n")).toEqual([
+				"U USE `shop`;",
+				"T CREATE TABLE `orders` (",
+				"R 9 `orders`",
+				"R 1 `orders`",
+				"T CREATE TABLE `empty` (`id` int);",
+				"T CREATE TABLE `we``ird (x)` (`a` int);",
+				"R 2 `we``ird (x)`",
+				"T CREATE TABLE `bad` (`a` int);",
+				"X `bad`",
+				"X `bad`",
+				"U USE `other`;",
+				"T CREATE TABLE `orders` (`id` int);",
+				"R 1 `orders`",
+			]);
+			expect(parseMysqlExpected(run.stdout).tables).toEqual([
+				{ db: "shop", schema: "shop", table: "orders", rows: 10 },
+				{ db: "shop", schema: "shop", table: "empty", rows: 0 },
+				{ db: "shop", schema: "shop", table: "we`ird (x)", rows: 2 },
+				{ db: "shop", schema: "shop", table: "bad", hasRows: true },
+				{ db: "other", schema: "other", table: "orders", rows: 1 },
+			]);
+		},
+	);
 });
 
 describe("strategy inspect commands", () => {
