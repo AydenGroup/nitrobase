@@ -5,6 +5,8 @@ const state = {
 	runs: [] as string[][],
 	events: [] as { code: string; params?: Record<string, unknown> }[],
 	listing: { exitCode: 0, stdout: "", stderr: "" },
+	/** Answers of the next runs (then `listing`). */
+	queue: [] as { exitCode: number; stdout: string; stderr: string }[],
 };
 
 vi.mock("./backups.server", () => ({
@@ -25,7 +27,7 @@ const session = {
 	remotePath: (key: string) => `dest:bucket/${key}`,
 	run: async (args: string[]) => {
 		state.runs.push(args);
-		return state.listing;
+		return state.queue.shift() ?? state.listing;
 	},
 	close: async () => {},
 } as never;
@@ -47,6 +49,7 @@ const verify = (
 		size: 3000,
 		localHash,
 		log,
+		retryMs: 0,
 	});
 
 const listed = (size: number, md5: string) => ({
@@ -59,8 +62,16 @@ beforeEach(() => {
 	state.deleted = [];
 	state.runs = [];
 	state.events = [];
+	state.queue = [];
 	state.listing = listed(3000, MD5);
 });
+
+/** rclone against S3 for a key that is not there (yet). */
+const placeholder = {
+	exitCode: 0,
+	stdout: JSON.stringify({ Path: "", Name: "", Size: -1, IsDir: true }),
+	stderr: "",
+};
 
 describe("verifyUpload", () => {
 	it("match: one lsjson call with the destination's hash", async () => {
@@ -115,6 +126,34 @@ describe("verifyUpload", () => {
 			"backup.upload_mismatch",
 			"backup.upload_mismatch_kept",
 		]);
+	});
+
+	it("an object not visible yet is listed once more before failing", async () => {
+		state.queue = [placeholder];
+		expect(await verify({ type: "s3", appendOnly: false })).toBeNull();
+		expect(state.runs).toHaveLength(2);
+		expect(state.events.map((event) => event.code)).toEqual([
+			"backup.upload_verified",
+		]);
+
+		state.runs = [];
+		state.events = [];
+		state.listing = placeholder;
+		await expect(
+			verify({ type: "s3", appendOnly: false }),
+		).rejects.toMatchObject({
+			code: "BACKUP_UPLOAD_MISMATCH",
+			params: { actual: "missing" },
+		});
+		expect(state.runs).toHaveLength(2);
+		// Nothing there to delete.
+		expect(state.deleted).toEqual([]);
+	});
+
+	it("a wrong size is not listed again", async () => {
+		state.listing = listed(10, MD5);
+		await expect(verify({ type: "s3", appendOnly: false })).rejects.toThrow();
+		expect(state.runs).toHaveLength(1);
 	});
 
 	it("a listing failure is a warning, never a failure or a delete", async () => {
