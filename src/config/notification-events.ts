@@ -187,6 +187,17 @@ export const notificationEvents: EventDefinition[] = [
 		defaultEnabled: true,
 	},
 	{
+		id: "backup.copy_failed",
+		label: msg({ id: "Backup copy to the secondary destination failed" }),
+		category: "backups",
+		severity: "error",
+		title: msg({ id: "Backup copy failed: {target}" }),
+		body: msg({
+			id: "The backup of {target} is stored on {primary}, but copying it to {destination} failed: {error}",
+		}),
+		defaultEnabled: true,
+	},
+	{
 		id: "backup.size_anomaly",
 		label: msg({ id: "Backup much smaller than usual" }),
 		category: "backups",

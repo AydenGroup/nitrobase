@@ -610,6 +610,8 @@ export interface ErrorParamsMap
 	};
 	BACKUP_MEMBER_MISSING: { kind: CodedValue; member: string };
 	BACKUP_DELETE_FAILED: { detail: string };
+	BACKUP_COPY_FAILED: { destination: string; reason: CodedValue };
+	BACKUP_SECONDARY_SAME: Record<never, never>;
 	SELF_BACKUP_DUMP_FAILED: { code: number; detail: string };
 	BACKUP_POLICY_CRON_INVALID: { cron: string };
 	BACKUP_POLICY_TOO_FREQUENT: { minutes: number };
@@ -2528,6 +2530,12 @@ export const errorCodes = {
 	}),
 	BACKUP_DELETE_FAILED: msg({
 		id: "Could not delete the archive.",
+	}),
+	BACKUP_COPY_FAILED: msg({
+		id: "Copying the archive to {destination} failed: {reason}",
+	}),
+	BACKUP_SECONDARY_SAME: msg({
+		id: "The secondary destination must differ from the primary one.",
 	}),
 	SELF_BACKUP_DUMP_FAILED: msg({
 		id: "pg_dump failed ({code}).",

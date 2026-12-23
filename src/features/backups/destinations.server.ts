@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { and, count, eq } from "drizzle-orm";
+import { and, count, eq, or } from "drizzle-orm";
 import { getDestinationDriver, secretFields } from "#/config/backup-drivers.ts";
 import { hiddenFileName } from "#/config/identifiers.ts";
 import { describeSchemaError } from "#/config/schema-fields.ts";
@@ -123,13 +123,19 @@ export async function listDestinations(
 		createdAt: row.createdAt,
 		updatedAt: row.updatedAt,
 		backups: byId.get(row.id) ?? 0,
+		appendOnly: row.appendOnly,
 		lastTest: row.lastTest ?? null,
 	}));
 }
 
 export async function createDestination(
 	actor: Actor,
-	input: { name: string; type: string; config: Record<string, unknown> },
+	input: {
+		name: string;
+		type: string;
+		config: Record<string, unknown>;
+		appendOnly?: boolean;
+	},
 ): Promise<{ id: string }> {
 	const config = validateConfig(input.type, input.config);
 	await assertPublicEndpoint(config);
@@ -141,6 +147,7 @@ export async function createDestination(
 			name: input.name,
 			type: input.type,
 			configEncrypted: encrypt(JSON.stringify(config)),
+			appendOnly: input.appendOnly ?? false,
 		})
 		.returning({ id: backupDestinations.id });
 	audit({
@@ -148,7 +155,7 @@ export async function createDestination(
 		action: "backup.destination.create",
 		targetType: "backup_destination",
 		targetId: row.id,
-		meta: { type: input.type },
+		meta: { type: input.type, appendOnly: input.appendOnly ?? false },
 	});
 	return row;
 }
@@ -160,6 +167,7 @@ export async function updateDestination(
 		name: string;
 		type: string;
 		config: Record<string, unknown>;
+		appendOnly?: boolean;
 	},
 ): Promise<void> {
 	const row = await getDestinationRow(actor, input.id);
@@ -177,6 +185,7 @@ export async function updateDestination(
 		.set({
 			name: input.name,
 			configEncrypted: encrypt(JSON.stringify(config)),
+			...(input.appendOnly !== undefined && { appendOnly: input.appendOnly }),
 			updatedAt: new Date(),
 		})
 		.where(eq(backupDestinations.id, row.id));
@@ -185,6 +194,10 @@ export async function updateDestination(
 		action: "backup.destination.update",
 		targetType: "backup_destination",
 		targetId: row.id,
+		...(input.appendOnly !== undefined &&
+			input.appendOnly !== row.appendOnly && {
+				meta: { appendOnly: input.appendOnly },
+			}),
 	});
 }
 
@@ -200,7 +213,12 @@ export async function deleteDestination(
 	const [scheduled] = await db
 		.select({ total: count() })
 		.from(backupPolicies)
-		.where(eq(backupPolicies.destinationId, row.id));
+		.where(
+			or(
+				eq(backupPolicies.destinationId, row.id),
+				eq(backupPolicies.secondaryDestinationId, row.id),
+			),
+		);
 	if ((used?.total ?? 0) > 0 || (scheduled?.total ?? 0) > 0) {
 		throw new AppError("BACKUP_DESTINATION_IN_USE");
 	}
@@ -255,7 +273,12 @@ async function saveTest(
 
 /**
  * Write, read back and delete a small probe object, from a server (rclone
- * runs there, like real backups do).
+ * runs there, like real backups do). The delete is a probe too: on an
+ * append-only destination a key that can delete is a warning (a write-only
+ * key or Object Lock is the point), elsewhere it is informational; a key
+ * that cannot delete passes either way (retention needs it on a normal
+ * destination: the UI says so). The probe is deleted whenever the key can
+ * (also after a failed read); one that cannot be deleted is reported.
  */
 export async function testDestination(
 	actor: Actor,
@@ -269,6 +292,16 @@ export async function testDestination(
 	const probe = randomBytes(16).toString("hex");
 	const key = hiddenFileName(`probe-${probe}`);
 	let session: Awaited<ReturnType<typeof openRclone>> | null = null;
+	let written = false;
+	let canDelete: boolean | null = null;
+	let deleteDetail: string | null = null;
+	const removeProbe = async (target: string) => {
+		if (!session) return;
+		const remove = await session.run(["deletefile", target]);
+		canDelete = remove.exitCode === 0;
+		steps.push({ step: "delete", ok: canDelete });
+		if (!canDelete) deleteDetail = remove.stderr || `exit ${remove.exitCode}`;
+	};
 	try {
 		session = await openRclone(executor, row, newWorkDir("test"));
 		await executor.upload(probe, `${session.workDir}/probe.txt`, "0600");
@@ -280,27 +313,33 @@ export async function testDestination(
 		if (write.exitCode !== 0) {
 			throw toolOutputError(write.stderr || `exit ${write.exitCode}`);
 		}
+		written = true;
 		const read = await session.run(["cat", target]);
 		const readOk = read.exitCode === 0 && read.stdout.trim() === probe;
 		steps.push({ step: "read", ok: readOk });
-		if (!readOk) throw toolOutputError(read.stderr || `exit ${read.exitCode}`);
-		const remove = await session.run(["deletefile", target]);
-		steps.push({ step: "delete", ok: remove.exitCode === 0 });
-		if (remove.exitCode !== 0) {
-			throw toolOutputError(remove.stderr || `exit ${remove.exitCode}`);
+		if (!readOk) {
+			// Never leave the probe behind when it can be deleted.
+			await removeProbe(target).catch(() => undefined);
+			throw toolOutputError(read.stderr || `exit ${read.exitCode}`);
 		}
+		await removeProbe(target);
 		audit({
 			actor,
 			action: "backup.destination.test",
 			targetType: "backup_destination",
 			targetId: row.id,
-			meta: { ok: true, serverId: server.id },
+			meta: { ok: true, serverId: server.id, canDelete },
 		});
 		return await saveTest(row.id, {
 			ok: true,
 			steps,
+			canDelete,
+			probeLeft: canDelete ? null : key,
 			kind: null,
-			detail: null,
+			// Why the delete was refused (redacted rclone output).
+			detail: deleteDetail
+				? summarizeRcloneError(session.redact(deleteDetail)).detail
+				: null,
 			serverName: server.name,
 			at: new Date().toISOString(),
 		});
@@ -312,6 +351,8 @@ export async function testDestination(
 		return await saveTest(row.id, {
 			ok: false,
 			steps,
+			canDelete,
+			probeLeft: written && canDelete !== true ? key : null,
 			kind,
 			detail,
 			serverName: server.name,

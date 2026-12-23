@@ -10,6 +10,7 @@ import type {
 	DestinationTestRecord,
 } from "#/db/schema/backups";
 import type { ErrorInfo } from "#/libs/coded.ts";
+import type { RetentionReason } from "#/server/services/backup/retention.ts";
 
 export type DestinationRow = typeof backupDestinations.$inferSelect;
 export type BackupDrillRow = typeof backupDrills.$inferSelect;
@@ -29,10 +30,16 @@ export const DestinationInputSchema = (i18n: I18n) =>
 		type: z.string().regex(/^[a-z0-9-]+$/),
 		/** Driver config; validated by the driver schema on the server. */
 		config: z.record(z.string(), z.unknown()),
+		/** Never delete objects here (retention marks rows expired instead). */
+		appendOnly: z.boolean().default(false),
 	});
 
 export const UpdateDestinationSchema = (i18n: I18n) =>
-	DestinationInputSchema(i18n).extend({ id: z.guid() });
+	DestinationInputSchema(i18n).extend({
+		id: z.guid(),
+		/** Omitted: unchanged. */
+		appendOnly: z.boolean().optional(),
+	});
 
 export const DestinationIdSchema = z.object({ id: z.guid() });
 
@@ -48,6 +55,30 @@ export const PolicyInputSchema = z.object({
 	cron: z.string().trim().min(9).max(100),
 	keepLast: z.number().int().min(1).max(BACKUP_POLICY.maxKeepLast).nullable(),
 	keepDays: z.number().int().min(1).max(MAX_DAYS).nullable(),
+	/** GFS: newest backup of each of the last N UTC days / ISO weeks / months. */
+	keepDaily: z
+		.number()
+		.int()
+		.min(1)
+		.max(BACKUP_POLICY.maxKeepLast)
+		.nullable()
+		.optional(),
+	keepWeekly: z
+		.number()
+		.int()
+		.min(1)
+		.max(BACKUP_POLICY.maxKeepLast)
+		.nullable()
+		.optional(),
+	keepMonthly: z
+		.number()
+		.int()
+		.min(1)
+		.max(BACKUP_POLICY.maxKeepLast)
+		.nullable()
+		.optional(),
+	/** Copy every backup here too (3-2-1); null: no copy; omitted keeps it. */
+	secondaryDestinationId: z.guid().nullable().optional(),
 	/** Retention also prunes manual backups (same app and destination). */
 	includeManual: z.boolean().default(false),
 	enabled: z.boolean(),
@@ -152,6 +183,8 @@ export interface DestinationDTO {
 	createdAt: Date;
 	updatedAt: Date;
 	backups: number;
+	/** Nitrobase never deletes objects here (ransomware resistance). */
+	appendOnly: boolean;
 	lastTest: DestinationTestRecord | null;
 }
 
@@ -163,6 +196,11 @@ export interface PolicyDTO {
 	cron: string;
 	keepLast: number | null;
 	keepDays: number | null;
+	keepDaily: number | null;
+	keepWeekly: number | null;
+	keepMonthly: number | null;
+	/** Second destination every backup is copied to (null: none). */
+	secondaryDestinationId: string | null;
 	includeManual: boolean;
 	enabled: boolean;
 	lastRunAt: Date | null;
@@ -180,6 +218,13 @@ export type BackupDTO = Omit<
 	"userId" | "teamId" | "customSpecEncrypted" | "members"
 > & {
 	destinationName: string | null;
+	/** Its destination is append-only (Nitrobase never deletes there). */
+	destinationAppendOnly: boolean | null;
+	/**
+	 * Retention rules of its policy that keep it (empty: past retention,
+	 * pruned at the next run); null: no retention rule judges it.
+	 */
+	keptBecause: RetentionReason[] | null;
 	/** Newest restore drill of this backup (none: never drilled). */
 	lastDrill: Pick<
 		BackupDrillDTO,

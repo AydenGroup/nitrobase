@@ -64,6 +64,10 @@ function toDTO(policy: PolicyRow): PolicyDTO {
 		cron: policy.cron,
 		keepLast: policy.keepLast,
 		keepDays: policy.keepDays,
+		keepDaily: policy.keepDaily,
+		keepWeekly: policy.keepWeekly,
+		keepMonthly: policy.keepMonthly,
+		secondaryDestinationId: policy.secondaryDestinationId,
 		includeManual: policy.includeManual,
 		enabled: policy.enabled,
 		lastRunAt: policy.lastRunAt,
@@ -73,6 +77,54 @@ function toDTO(policy: PolicyRow): PolicyDTO {
 		drillLastRunAt: policy.drillLastRunAt,
 		drillNextRunAt: policy.drillCron ? nextRunAt(policy.drillCron) : null,
 	};
+}
+
+/** GFS counts to save: given ones, else the existing policy's (omitted: unchanged). */
+function gfsValues(
+	input: {
+		keepDaily?: number | null;
+		keepWeekly?: number | null;
+		keepMonthly?: number | null;
+	},
+	existing: PolicyRow | null,
+): Pick<PolicyRow, "keepDaily" | "keepWeekly" | "keepMonthly"> {
+	return {
+		keepDaily:
+			input.keepDaily !== undefined
+				? input.keepDaily
+				: (existing?.keepDaily ?? null),
+		keepWeekly:
+			input.keepWeekly !== undefined
+				? input.keepWeekly
+				: (existing?.keepWeekly ?? null),
+		keepMonthly:
+			input.keepMonthly !== undefined
+				? input.keepMonthly
+				: (existing?.keepMonthly ?? null),
+	};
+}
+
+/**
+ * The secondary destination to save (omitted: unchanged): one the caller
+ * can use, never the primary itself.
+ */
+async function resolveSecondary(
+	actor: Actor,
+	input: { destinationId: string; secondaryDestinationId?: string | null },
+	existing: PolicyRow | null,
+): Promise<string | null> {
+	const secondary =
+		input.secondaryDestinationId !== undefined
+			? input.secondaryDestinationId
+			: (existing?.secondaryDestinationId ?? null);
+	if (!secondary) return null;
+	if (secondary === input.destinationId) {
+		throw new AppError("BACKUP_SECONDARY_SAME");
+	}
+	if (secondary !== existing?.secondaryDestinationId) {
+		await getDestinationRow(actor, secondary);
+	}
+	return secondary;
 }
 
 function assertSchedule(cron: string): void {
@@ -113,6 +165,11 @@ export async function saveAppPolicy(
 		cron: string;
 		keepLast: number | null;
 		keepDays: number | null;
+		keepDaily?: number | null;
+		keepWeekly?: number | null;
+		keepMonthly?: number | null;
+		/** Omitted: unchanged; null: no copy. */
+		secondaryDestinationId?: string | null;
 		includeManual?: boolean;
 		enabled: boolean;
 		/** Omitted: unchanged; null: drills off. */
@@ -125,6 +182,7 @@ export async function saveAppPolicy(
 	const destination = await getDestinationRow(actor, input.destinationId);
 	assertSchedule(input.cron);
 	const existing = await appPolicy(app.id);
+	const secondaryDestinationId = await resolveSecondary(actor, input, existing);
 	const drillCron =
 		input.drillCron !== undefined
 			? input.drillCron
@@ -174,6 +232,8 @@ export async function saveAppPolicy(
 		cron: input.cron,
 		keepLast: input.keepLast,
 		keepDays: input.keepDays,
+		...gfsValues(input, existing),
+		secondaryDestinationId,
 		includeManual: input.includeManual ?? false,
 		enabled: input.enabled,
 		drillCron,
@@ -206,6 +266,7 @@ export async function saveAppPolicy(
 			cron: input.cron,
 			enabled: input.enabled,
 			drillCron: policy.drillCron,
+			secondaryDestinationId: policy.secondaryDestinationId,
 		},
 	});
 	return toDTO(policy);
@@ -239,22 +300,28 @@ export async function savePanelPolicy(
 		cron: string;
 		keepLast: number | null;
 		keepDays: number | null;
+		keepDaily?: number | null;
+		keepWeekly?: number | null;
+		keepMonthly?: number | null;
+		secondaryDestinationId?: string | null;
 		enabled: boolean;
 	},
 ): Promise<PolicyDTO> {
 	await getDestinationRow(actor, input.destinationId);
 	await pickServer(actor, input.serverId);
 	assertSchedule(input.cron);
+	const existing = await panelPolicyRow();
 	const values = {
 		serverId: input.serverId,
 		destinationId: input.destinationId,
 		cron: input.cron,
 		keepLast: input.keepLast,
 		keepDays: input.keepDays,
+		...gfsValues(input, existing),
+		secondaryDestinationId: await resolveSecondary(actor, input, existing),
 		enabled: input.enabled,
 		updatedAt: new Date(),
 	};
-	const existing = await panelPolicyRow();
 	const [policy] = existing
 		? await db
 				.update(backupPolicies)

@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, ne, or, type SQL } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, ne, or, type SQL } from "drizzle-orm";
 import { DATABASE_TEMPLATE_ID } from "#/config/database-engines.ts";
 import { databaseRowRequirements } from "#/config/permissions.ts";
 import { getConfig } from "#/config/server.ts";
@@ -91,7 +91,11 @@ import {
 	keyInput,
 } from "#/server/services/backup/encryption.ts";
 import { rcloneFailure } from "#/server/services/backup/rclone.ts";
-import { selectExpired } from "#/server/services/backup/retention.ts";
+import {
+	type RetentionReason,
+	retentionByPolicy,
+	selectExpired,
+} from "#/server/services/backup/retention.ts";
 import {
 	errorColumns,
 	errorInfoOf,
@@ -107,7 +111,7 @@ import { ensureBackupKey } from "./backup-key.server";
 import { getDestinationRow, pickServer } from "./destinations.server";
 import { assertFreeSpace } from "./disk-space.server";
 import { newWorkDir, openRclone, type RcloneSession } from "./rclone.server";
-import type { BackupDTO, BackupRow, DestinationRow } from "./schema";
+import type { BackupDTO, BackupRow, DestinationRow, PolicyRow } from "./schema";
 
 /** Decrypted content of `env.enc` (instance key). */
 export interface EnvPayload {
@@ -629,7 +633,28 @@ export async function performAppBackup(
 		const retentionPolicy =
 			input.policyId ??
 			(await manualRetentionPolicy(app.id, input.destination.id));
-		if (retentionPolicy) await applyRetention(retentionPolicy, session, log);
+		if (retentionPolicy) {
+			await applyRetention(retentionPolicy, input.destination, session, log);
+		}
+		// Best effort: the backup is stored and recorded already.
+		await copyPolicy(app.id, input.destination.id, input.policyId)
+			.then((policy) =>
+				copyToSecondary(
+					{
+						executor,
+						primary: done,
+						primaryDestination: input.destination,
+						primarySession: session as RcloneSession,
+						archiveFile,
+						policy,
+						actor: input.actor,
+					},
+					ctx,
+				),
+			)
+			.catch((error: unknown) =>
+				console.error("[backups] secondary copy failed", error),
+			);
 		return done;
 	} catch (error) {
 		const safe = session ? redactError(error, session.redact) : error;
@@ -715,6 +740,188 @@ async function reportSizeAnomalies(
 	});
 }
 
+/**
+ * The policy whose secondary destination a backup to `destinationId` is
+ * copied to: the scheduled run's own, or (manual runs) the app's policy
+ * when its primary destination is that one (no app: the self-backup's).
+ */
+export async function copyPolicy(
+	appId: string | null,
+	destinationId: string,
+	policyId?: string,
+): Promise<PolicyRow | null> {
+	const [policy] = await db
+		.select()
+		.from(backupPolicies)
+		.where(
+			policyId
+				? eq(backupPolicies.id, policyId)
+				: appId
+					? eq(backupPolicies.appId, appId)
+					: // The self-backup's policy (one per instance).
+						and(
+							eq(backupPolicies.target, "panel"),
+							isNull(backupPolicies.appId),
+						),
+		)
+		.limit(1);
+	if (!policy?.secondaryDestinationId) return null;
+	if (policy.destinationId !== destinationId) return null;
+	if (policy.secondaryDestinationId === destinationId) return null;
+	return policy;
+}
+
+/**
+ * 3-2-1: copy the archive a backup just stored (still staged in the
+ * primary session's folder, encrypted when it is) to the policy's
+ * secondary destination, as a second row (`copyOf`) with the same
+ * checksum, encryption, key and members. Never fails the backup: a failed
+ * copy is a failed copy row, a job warning and a `backup.copy_failed`
+ * notification. Then the policy's retention runs on the secondary too.
+ */
+export async function copyToSecondary(
+	input: {
+		executor: Executor;
+		primary: BackupRow;
+		primaryDestination: Pick<DestinationRow, "name">;
+		primarySession: RcloneSession;
+		/** File name of the archive in the primary session's folder. */
+		archiveFile: string;
+		policy: PolicyRow | null;
+		actor: Pick<Actor, "userId">;
+		/** Notification target of a backup without app (self-backup). */
+		target?: string;
+	},
+	ctx: JobContext,
+): Promise<BackupRow | null> {
+	const { primary, policy, executor } = input;
+	if (!policy?.secondaryDestinationId || !primary.path) return null;
+	const [destination] = await db
+		.select()
+		.from(backupDestinations)
+		.where(eq(backupDestinations.id, policy.secondaryDestinationId))
+		.limit(1);
+	if (!destination) return null;
+	const startedAt = Date.now();
+	const [row] = await db
+		.insert(backups)
+		.values({
+			teamId: primary.teamId,
+			userId: primary.userId,
+			appId: primary.appId,
+			// The server that made it (and, for a server folder, stores it).
+			serverId: primary.serverId,
+			destinationId: destination.id,
+			policyId: primary.policyId,
+			deploymentId: primary.deploymentId,
+			copyOf: primary.id,
+			kind: primary.kind,
+			status: "running",
+			trigger: primary.trigger,
+			appName: primary.appName,
+			templateId: primary.templateId,
+			folder: primary.folder,
+			version: primary.version,
+			commitSha: primary.commitSha,
+			customSpecEncrypted: primary.customSpecEncrypted,
+			// Same data, same moment: retention buckets it with its primary.
+			createdAt: primary.createdAt,
+		})
+		.returning();
+	let session: RcloneSession | null = null;
+	const log = redactingContext(ctx, (text) =>
+		input.primarySession.redact(session ? session.redact(text) : text),
+	);
+	try {
+		log.event("backup.copying", { destination: destination.name });
+		session = await openRclone(executor, destination, newWorkDir("copy"));
+		// The staged archive, linked (same file system) or copied into the
+		// copy session's folder: rclone mounts only its own folder.
+		const source = `${input.primarySession.workDir}/${input.archiveFile}`;
+		const target = `${session.workDir}/${input.archiveFile}`;
+		const linked = await executor.exec(
+			`ln -- ${shellQuote(source)} ${shellQuote(target)} 2>/dev/null || cp -- ${shellQuote(source)} ${shellQuote(target)}`,
+		);
+		if (linked.exitCode !== 0) {
+			throw new AppError("ARCHIVE_READ_FAILED", {
+				detail: clip(linked.stderr, TEXT_LIMITS.errorDetail),
+			});
+		}
+		const upload = await session.run(
+			[
+				"copyto",
+				`/work/${input.archiveFile}`,
+				session.remotePath(primary.path),
+			],
+			{ workReadOnly: true, signal: ctx.signal },
+		);
+		if (upload.exitCode !== 0) {
+			throw rcloneFailure("upload", session.redact(upload.stderr), log);
+		}
+		const [copy] = await db
+			.update(backups)
+			.set({
+				status: "success",
+				path: primary.path,
+				sizeBytes: primary.sizeBytes,
+				checksum: primary.checksum,
+				encryption: primary.encryption,
+				keyId: primary.keyId,
+				members: primary.members,
+				durationMs: Date.now() - startedAt,
+				finishedAt: new Date(),
+			})
+			.where(eq(backups.id, row.id))
+			.returning();
+		log.event("backup.copy_stored", {
+			destination: destination.name,
+			key: primary.path,
+		});
+		await applyRetention(policy.id, destination, session, log);
+		return copy;
+	} catch (error) {
+		const safe = redactError(
+			error,
+			session ? session.redact : input.primarySession.redact,
+		);
+		const failure = new AppError("BACKUP_COPY_FAILED", {
+			destination: destination.name,
+			reason: { $error: errorInfoOf(safe) },
+		});
+		await db
+			.update(backups)
+			.set({
+				status: "failed",
+				...errorColumns(failure),
+				durationMs: Date.now() - startedAt,
+				finishedAt: new Date(),
+			})
+			.where(eq(backups.id, row.id));
+		log.event("backup.copy_failed", {
+			destination: destination.name,
+			error: { $error: errorInfoOf(safe) },
+		});
+		await ctx.addWarnings?.(1);
+		emitEvent({
+			id: "backup.copy_failed",
+			teamId: primary.teamId,
+			userId: input.actor.userId,
+			subject: row.id,
+			serverId: primary.serverId ?? undefined,
+			appId: primary.appId ?? undefined,
+			params: {
+				...(input.target ? { target: input.target } : {}),
+				primary: input.primaryDestination.name,
+				destination: destination.name,
+				error: { $error: errorInfoOf(safe) },
+			},
+		});
+		return null;
+	} finally {
+		await session?.close().catch(() => undefined);
+	}
+}
+
 /** The app's policy when it also prunes manual backups on `destinationId`. */
 async function manualRetentionPolicy(
 	appId: string,
@@ -748,9 +955,15 @@ async function removeEmptyParent(
 	await session.run(["rmdir", session.remotePath(parent)]).catch(() => null);
 }
 
-/** Delete archives (and rows) the policy's retention no longer keeps. */
+/**
+ * Retention of a policy on one destination (its primary, or its secondary
+ * for the copies): delete the archives (and rows) no rule keeps. On an
+ * append-only destination nothing is deleted: the rows are marked expired
+ * and the bucket's lifecycle rules prune the objects.
+ */
 export async function applyRetention(
 	policyId: string,
+	destination: Pick<DestinationRow, "id" | "name" | "appendOnly">,
 	session: RcloneSession,
 	log: JobLogger,
 ): Promise<void> {
@@ -772,9 +985,31 @@ export async function applyRetention(
 	const rows = await db
 		.select()
 		.from(backups)
-		.where(and(owned, eq(backups.destinationId, policy.destinationId)));
-	const expired = selectExpired(rows, policy, new Date());
+		.where(
+			and(
+				owned,
+				eq(backups.destinationId, destination.id),
+				isNull(backups.expiredAt),
+			),
+		);
+	const drilled = await drillPassedIds(rows.map((row) => row.id));
+	const expired = selectExpired(
+		rows.map((row) => ({ ...row, drillPassed: drilled.has(row.id) })),
+		policy,
+		new Date(),
+	);
 	for (const backup of expired) {
+		if (destination.appendOnly) {
+			await db
+				.update(backups)
+				.set({ expiredAt: new Date() })
+				.where(eq(backups.id, backup.id));
+			log.event("backup.retention_expired", {
+				path: backup.path ?? "",
+				destination: destination.name,
+			});
+			continue;
+		}
 		if (backup.path) {
 			const removed = await session.run([
 				"deletefile",
@@ -791,6 +1026,21 @@ export async function applyRetention(
 		await db.delete(backups).where(eq(backups.id, backup.id));
 		log.event("backup.retention_removed", { path: backup.path ?? "" });
 	}
+}
+
+/** Backups (of `ids`) with a passed restore drill. */
+async function drillPassedIds(ids: string[]): Promise<Set<string>> {
+	if (ids.length === 0) return new Set();
+	const rows = await db
+		.selectDistinct({ backupId: backupDrills.backupId })
+		.from(backupDrills)
+		.where(
+			and(
+				inArray(backupDrills.backupId, ids),
+				eq(backupDrills.status, "passed"),
+			),
+		);
+	return new Set(rows.flatMap((row) => (row.backupId ? [row.backupId] : [])));
 }
 
 // ---------------------------------------------------------------------------
@@ -824,7 +1074,10 @@ const backupColumns = {
 	createdAt: backups.createdAt,
 	finishedAt: backups.finishedAt,
 	verifiedAt: backups.verifiedAt,
+	copyOf: backups.copyOf,
+	expiredAt: backups.expiredAt,
 	destinationName: backupDestinations.name,
+	destinationAppendOnly: backupDestinations.appendOnly,
 } as const;
 
 export async function listBackups(
@@ -855,7 +1108,57 @@ export async function listBackups(
 		.orderBy(desc(backups.createdAt))
 		.limit(500);
 	const drills = await lastDrills(rows.map((row) => row.id));
-	return rows.map((row) => ({ ...row, lastDrill: drills.get(row.id) ?? null }));
+	const kept = await keptBecause(rows);
+	return rows.map((row) => ({
+		...row,
+		lastDrill: drills.get(row.id) ?? null,
+		keptBecause: kept.get(row.id) ?? null,
+	}));
+}
+
+/**
+ * "Kept because": the retention rules of the listed backups' policies
+ * (as `applyRetention` judges them, per destination).
+ */
+async function keptBecause(
+	rows: Pick<
+		BackupRow,
+		| "id"
+		| "appId"
+		| "kind"
+		| "policyId"
+		| "destinationId"
+		| "trigger"
+		| "status"
+		| "createdAt"
+		| "verifiedAt"
+		| "expiredAt"
+	>[],
+): Promise<Map<string, RetentionReason[]>> {
+	const appIds = [
+		...new Set(rows.flatMap((row) => (row.appId ? [row.appId] : []))),
+	];
+	const policyIds = [
+		...new Set(rows.flatMap((row) => (row.policyId ? [row.policyId] : []))),
+	];
+	if (appIds.length === 0 && policyIds.length === 0) return new Map();
+	const policies = await db
+		.select()
+		.from(backupPolicies)
+		.where(
+			or(
+				appIds.length ? inArray(backupPolicies.appId, appIds) : undefined,
+				policyIds.length ? inArray(backupPolicies.id, policyIds) : undefined,
+			),
+		);
+	const drilled = await drillPassedIds(
+		rows.filter((row) => row.status === "success").map((row) => row.id),
+	);
+	return retentionByPolicy(
+		rows.map((row) => ({ ...row, drillPassed: drilled.has(row.id) })),
+		policies,
+		new Date(),
+	);
 }
 
 /** Newest restore drill of each backup (shown next to "archive verified"). */

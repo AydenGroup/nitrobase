@@ -31,6 +31,15 @@ export type DestinationTestStep = (typeof DESTINATION_TEST_STEPS)[number];
 export interface DestinationTestRecord {
 	ok: boolean;
 	steps: { step: DestinationTestStep; ok: boolean }[];
+	/**
+	 * The credentials could delete the probe object (null: not probed, the
+	 * write or read failed first). Informational on a normal destination; a
+	 * warning on an append-only one (a write-only key or Object Lock is the
+	 * point there). Absent on tests made before it was recorded.
+	 */
+	canDelete?: boolean | null;
+	/** Key of the probe object left behind when it could not be deleted. */
+	probeLeft?: string | null;
 	/** Failure class (UI label) and the distinct rclone lines. */
 	kind: string | null;
 	detail: string | null;
@@ -55,6 +64,12 @@ export const backupDestinations = pgTable(
 		type: text("type").notNull(),
 		/** Encrypted JSON of the driver config (credentials included). */
 		configEncrypted: text("config_encrypted").notNull(),
+		/**
+		 * Append-only (ransomware resistance): Nitrobase never deletes objects
+		 * here. Retention marks rows past it expired instead, and pruning is
+		 * left to the bucket's lifecycle rules (or Object Lock retention).
+		 */
+		appendOnly: boolean("append_only").default(false).notNull(),
 		/** Result of the last "Test" (redacted; no secrets). */
 		lastTest: jsonb("last_test").$type<DestinationTestRecord>(),
 		createdAt: timestamp("created_at").defaultNow().notNull(),
@@ -87,11 +102,26 @@ export const backupPolicies = pgTable(
 		destinationId: uuid("destination_id")
 			.notNull()
 			.references(() => backupDestinations.id, { onDelete: "restrict" }),
+		/**
+		 * Second destination (3-2-1): each successful backup to
+		 * `destinationId` is copied here too, as its own row (`copyOf`).
+		 * Null: no copy. Never equal to `destinationId`.
+		 */
+		secondaryDestinationId: uuid("secondary_destination_id").references(
+			() => backupDestinations.id,
+			{ onDelete: "restrict" },
+		),
 		cron: text("cron").notNull(),
 		/** Keep the newest N successful backups (null: no count rule). */
 		keepLast: integer("keep_last"),
 		/** Keep backups younger than N days (null: no age rule). */
 		keepDays: integer("keep_days"),
+		/** GFS: keep the newest backup of each of the last N UTC days that have one. */
+		keepDaily: integer("keep_daily"),
+		/** GFS: the newest of each of the last N ISO weeks (UTC) with a backup. */
+		keepWeekly: integer("keep_weekly"),
+		/** GFS: the newest of each of the last N months (UTC) with a backup. */
+		keepMonthly: integer("keep_monthly"),
 		/** Retention also prunes this app's manual backups on the same destination. */
 		includeManual: boolean("include_manual").default(false).notNull(),
 		enabled: boolean("enabled").default(true).notNull(),
@@ -145,6 +175,13 @@ export const backups = pgTable(
 			onDelete: "set null",
 		}),
 		deploymentId: uuid("deployment_id"),
+		/**
+		 * A secondary-destination copy: id of the backup it copies (same
+		 * archive: checksum, encryption, key and members). No foreign key:
+		 * the copy outlives its primary (restoring from it when the primary
+		 * is gone is the point).
+		 */
+		copyOf: uuid("copy_of"),
 		kind: backupKindEnum("kind").notNull(),
 		status: backupStatusEnum("status").default("running").notNull(),
 		trigger: backupTriggerEnum("trigger").default("manual").notNull(),
@@ -191,11 +228,17 @@ export const backups = pgTable(
 		finishedAt: timestamp("finished_at"),
 		/** Last successful "Verify" (download + sha256 + manifest). */
 		verifiedAt: timestamp("verified_at"),
+		/**
+		 * Past retention on an append-only destination: the archive was not
+		 * deleted (the bucket's lifecycle rules prune it), so it may be gone.
+		 */
+		expiredAt: timestamp("expired_at"),
 	},
 	(table) => [
 		index("backups_team_id_idx").on(table.teamId),
 		index("backups_app_id_idx").on(table.appId),
 		index("backups_destination_id_idx").on(table.destinationId),
+		index("backups_copy_of_idx").on(table.copyOf),
 	],
 );
 
