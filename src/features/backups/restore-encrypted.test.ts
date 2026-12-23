@@ -18,6 +18,7 @@ const state = vi.hoisted(() => ({
 	rclone: [] as string[][],
 	keyId: "key-current",
 	listFails: false,
+	noOpenssl: false,
 }));
 
 vi.mock("#/db/index.ts", () => ({ db: {} }));
@@ -48,12 +49,14 @@ vi.mock("#/features/apps/app-jobs.server.ts", async () => {
 			},
 			_ctx: unknown,
 			command: string,
-			failure: string,
+			failure: string | ((detail: string) => Error),
 			options: { input?: string } = {},
 		) => {
 			const result = await executor.exec(command, { input: options.input });
 			if (result.exitCode !== 0) {
-				throw commandError(failure as never, result.stderr);
+				throw typeof failure === "function"
+					? failure(result.stderr)
+					: commandError(failure as never, result.stderr);
 			}
 			return result.stdout;
 		},
@@ -74,6 +77,9 @@ const executor = {
 	async exec(command: string, options: { input?: string } = {}) {
 		state.commands.push({ command, input: options.input });
 		const ok = (stdout: string) => ({ stdout, stderr: "", exitCode: 0 });
+		if (command.includes("command -v openssl")) {
+			return state.noOpenssl ? { stdout: "", stderr: "", exitCode: 1 } : ok("");
+		}
 		if (command.startsWith("stat -c %s")) return ok(`10\n${"a".repeat(64)}`);
 		if (command.includes("tar -tvf")) {
 			return state.listFails
@@ -129,6 +135,7 @@ beforeEach(() => {
 	state.rclone = [];
 	state.keyId = "key-current";
 	state.listFails = false;
+	state.noOpenssl = false;
 });
 
 describe("fetchArchive and archive encryption", () => {
@@ -207,5 +214,23 @@ describe("fetchArchive and archive encryption", () => {
 		expect(error).toMatchObject({ code: "ARCHIVE_DECRYPT_FAILED" });
 		const { ArchiveIntegrityError } = await import("./restore.server");
 		expect(error).not.toBeInstanceOf(ArchiveIntegrityError);
+	});
+
+	it("says to update BACKUP_TOOLS_IMAGE when its image has no openssl", async () => {
+		state.noOpenssl = true;
+		await expect(
+			fetchArchive(
+				executor as never,
+				session as never,
+				backupRow({
+					encryption: "aes-256-cbc-pbkdf2-v1",
+					keyId: "key-current",
+				}),
+				ctx as never,
+			),
+		).rejects.toMatchObject({ code: "BACKUP_TOOLS_NO_OPENSSL" });
+		expect(
+			state.commands.some(({ command }) => command.includes("openssl enc")),
+		).toBe(false);
 	});
 });

@@ -72,6 +72,7 @@ import {
 	foreignVolumes,
 	listArchiveCommand,
 	MANIFEST_FILE,
+	opensslProbeCommand,
 	parseChecksums,
 	parseFileDigest,
 	parseTarListing,
@@ -207,6 +208,12 @@ export async function fetchArchive(
 	ctx.event("restore.checksum_ok");
 	const tools = toolsImage();
 	await exec(ensureToolsImageCommand(tools), "BACKUP_TOOLS_FAILED");
+	if (cipher) {
+		await exec(
+			opensslProbeCommand(tools.image),
+			() => new AppError("BACKUP_TOOLS_NO_OPENSSL", { image: tools.image }),
+		);
+	}
 	if (cipher && backup.keyId) {
 		ctx.event("restore.decrypting", { keyId: backup.keyId });
 	}

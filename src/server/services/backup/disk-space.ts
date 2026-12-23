@@ -48,24 +48,31 @@ export function parseFreeSpace(output: string): number {
 
 /**
  * Size (KiB) of the data a backup would copy, measured read-only before
- * anything stops: one line per app path (`du` on the server, symlinks not
- * followed) and per named volume (`du` in a throwaway tools container
- * mounting it read-only, no network). A missing path or volume counts as
- * nothing and is never created (a missing volume would be by `docker run`).
+ * anything stops: one line per app path and per named volume, each `du`
+ * run as root in a throwaway tools container that mounts it read-only (no
+ * network), so a folder the SSH user cannot read (a 0700 database data
+ * dir) is counted in full. Any `du` failure fails the command (pipefail),
+ * never an undercount. A missing path or volume counts as nothing and is
+ * never created (`docker run -v` would create either).
  */
 export function sourcesSizeCommand(
 	image: string,
 	sources: { paths: string[]; volumes: string[] },
 ): string {
-	const du = "du -sk /src | cut -f1";
+	const du = (source: string) =>
+		toolsCommand(
+			image,
+			[{ source, target: "/src", readOnly: true }],
+			"set -o pipefail; du -sk /src | cut -f1",
+		);
 	return [
 		...sources.paths.map(
 			(path) =>
-				`if [ -e ${q(path)} ]; then du -sk -- ${q(path)} | cut -f1 || exit 1; else echo 0; fi`,
+				`if [ -e ${q(path)} ]; then ${du(path)} || exit 1; else echo 0; fi`,
 		),
 		...sources.volumes.map(
 			(volume) =>
-				`if docker volume inspect -- ${q(volume)} >/dev/null 2>&1; then ${toolsCommand(image, [{ source: volume, target: "/src", readOnly: true }], du)} || exit 1; else echo 0; fi`,
+				`if docker volume inspect -- ${q(volume)} >/dev/null 2>&1; then ${du(volume)} || exit 1; else echo 0; fi`,
 		),
 		"true",
 	].join("\n");

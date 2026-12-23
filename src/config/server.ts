@@ -606,6 +606,11 @@ const ConfigSchema = z.object({
 	BACKUP_SPACE_FACTOR: z.coerce.number().min(1).max(100).default(2.2),
 	/** Free space left over after a backup's needs, in MiB. */
 	BACKUP_HEADROOM_MB: int(1024),
+	/**
+	 * Previous member sizes older than this (days) are not trusted alone:
+	 * the data is measured again and the larger estimate is used.
+	 */
+	BACKUP_SPACE_REMEASURE_DAYS: int(7),
 	/** Successful backups of an app a new one's member sizes are compared with. */
 	BACKUP_SIZE_HISTORY: int(5),
 	/**

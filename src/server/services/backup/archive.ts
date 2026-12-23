@@ -392,6 +392,14 @@ export function toolsCommand(
 	].join(" ");
 }
 
+/**
+ * openssl in the tools image (encrypted archives): an image pinned to an
+ * old or custom tag (BACKUP_TOOLS_IMAGE) may lack it.
+ */
+export function opensslProbeCommand(image: string): string {
+	return toolsCommand(image, [], "command -v openssl >/dev/null");
+}
+
 /** Member tar flags: numeric ids and the kept extended attributes. */
 function memberTarFlags(mode: "create" | "extract"): string {
 	return ["--numeric-owner", ...tarXattrArgs(mode).map(q)].join(" ");

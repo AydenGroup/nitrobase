@@ -29,3 +29,25 @@ export async function recentBackupMembers(
 		.limit(Math.max(1, limit));
 	return rows.flatMap((row) => (row.members ? [row.members] : []));
 }
+
+/** Members and date of the app's newest successful backup with members. */
+export async function lastBackupSizes(
+	appId: string,
+): Promise<{ members: BackupMemberSize[]; createdAt: Date } | null> {
+	const [row] = await db
+		.select({ members: backups.members, createdAt: backups.createdAt })
+		.from(backups)
+		.where(
+			and(
+				eq(backups.appId, appId),
+				eq(backups.kind, "full"),
+				eq(backups.status, "success"),
+				isNotNull(backups.members),
+			),
+		)
+		.orderBy(desc(backups.createdAt))
+		.limit(1);
+	return row?.members
+		? { members: row.members, createdAt: row.createdAt }
+		: null;
+}

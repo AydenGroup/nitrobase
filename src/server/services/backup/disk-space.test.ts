@@ -28,15 +28,18 @@ describe("backup space estimate", () => {
 			paths: ["/apps/demo/data dir"],
 			volumes: ["demo_db"],
 		});
-		// Paths: never followed through a symlink, missing ones count 0.
+		// Paths and volumes: du as root in the tools image, read-only, no
+		// network, a du failure is never masked; missing ones count 0 and
+		// are never created (docker run -v would create either).
 		expect(command).toContain(
-			"if [ -e '/apps/demo/data dir' ]; then du -sk -- '/apps/demo/data dir'",
+			"if [ -e '/apps/demo/data dir' ]; then docker run",
 		);
-		// Volumes: only existing ones (docker run would create a missing one),
-		// mounted read-only, no network.
+		expect(command).toContain("-v '/apps/demo/data dir:/src:ro'");
 		expect(command).toContain("docker volume inspect -- 'demo_db'");
 		expect(command).toContain("-v 'demo_db:/src:ro'");
 		expect(command).toContain("--network none");
+		expect(command).toContain("set -o pipefail; du -sk /src | cut -f1");
+		expect(command).not.toMatch(/du -sk -- /);
 		expect(parseSourcesSize("10\n0\n5\n")).toBe(15 * 1024);
 		expect(parseSourcesSize("")).toBe(0);
 		expect(() => parseSourcesSize("du: cannot read")).toThrow();

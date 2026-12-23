@@ -17,7 +17,7 @@ export async function assertFreeSpace(input: {
 	log: JobLogger;
 	paths: string[];
 	needed: number;
-	refusal: "BACKUP_DISK_SPACE" | "DRILL_DISK_SPACE";
+	refusal: "BACKUP_DISK_SPACE" | "BACKUP_DISK_SPACE_PACK" | "DRILL_DISK_SPACE";
 	event: "backup.disk_space" | "drill.disk_space";
 }): Promise<number> {
 	const free = parseFreeSpace(await input.read(freeSpaceCommand(input.paths)));

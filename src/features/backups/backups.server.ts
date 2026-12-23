@@ -69,6 +69,7 @@ import {
 	fileDigestCommand,
 	hookCommand,
 	MANIFEST_FILE,
+	opensslProbeCommand,
 	packCommand,
 	parseChecksums,
 	parseFileDigest,
@@ -100,8 +101,8 @@ import { type Executor, shellQuote } from "#/server/services/executor.ts";
 import { assertServerOwned } from "#/server/services/server-setup.ts";
 import { encrypt } from "#/utils/crypto.ts";
 import { AppError } from "#/utils/error.ts";
-import { recentBackupMembers } from "./backup-history.server";
-import { getOrCreateBackupKey } from "./backup-key.server";
+import { lastBackupSizes, recentBackupMembers } from "./backup-history.server";
+import { ensureBackupKey } from "./backup-key.server";
 import { getDestinationRow, pickServer } from "./destinations.server";
 import { assertFreeSpace } from "./disk-space.server";
 import { newWorkDir, openRclone, type RcloneSession } from "./rclone.server";
@@ -298,22 +299,43 @@ export async function performAppBackup(
 		const model = await resolvedComposeModel(executor, app, ctx);
 		const volumeNames = composeVolumeNames(model);
 
+		// Encryption key, before any hook or stop: a key that cannot be read
+		// (or a tools image without openssl) must not cost the app downtime.
+		const backupKeyInfo = config.BACKUP_ENCRYPTION
+			? await ensureBackupKey()
+			: null;
+		if (backupKeyInfo) {
+			await exec(
+				opensslProbeCommand(tools.image),
+				() => new AppError("BACKUP_TOOLS_NO_OPENSSL", { image: tools.image }),
+			);
+		}
+
 		// Disk space, before any hook or stop: members are written
 		// uncompressed on this server, then packed (peak ≈ twice the data).
-		// Sized from the previous backup's members, else measured.
+		// Sized from the previous backup's members; measured when there is
+		// none, or when it is older than BACKUP_SPACE_REMEASURE_DAYS (the
+		// larger estimate wins: data may have grown since).
 		const headroom = config.BACKUP_HEADROOM_MB * 1024 * 1024;
-		const checkSpace = (needed: number) =>
+		const checkSpace = (
+			needed: number,
+			refusal: "BACKUP_DISK_SPACE" | "BACKUP_DISK_SPACE_PACK",
+		) =>
 			assertFreeSpace({
 				read: (command) => exec(command, "DISK_SPACE_READ_FAILED"),
 				log,
 				paths: [work],
 				needed,
-				refusal: "BACKUP_DISK_SPACE",
+				refusal,
 				event: "backup.disk_space",
 			});
-		const [previous] = await recentBackupMembers(app.id, 1);
-		let dataBytes = membersBytes(previous);
-		if (!previous) {
+		const previous = await lastBackupSizes(app.id);
+		let dataBytes = membersBytes(previous?.members);
+		if (
+			!previous ||
+			Date.now() - previous.createdAt.getTime() >
+				config.BACKUP_SPACE_REMEASURE_DAYS * 86_400_000
+		) {
 			// Read-only: `du` of the app paths and volumes it copies, and
 			// of the database's own data as an upper bound of its dump.
 			const withDump = !!(strategy && databaseService);
@@ -326,7 +348,7 @@ export async function performAppBackup(
 					"BACKUP_UNSAFE_PATH",
 				);
 			}
-			dataBytes = parseSourcesSize(
+			const measured = parseSourcesSize(
 				await exec(
 					sourcesSizeCommand(tools.image, {
 						paths,
@@ -338,6 +360,7 @@ export async function performAppBackup(
 					"BACKUP_SPACE_MEASURE_FAILED",
 				),
 			);
+			dataBytes = Math.max(dataBytes, measured);
 		}
 		await checkSpace(
 			spaceNeed({
@@ -345,6 +368,7 @@ export async function performAppBackup(
 				factor: config.BACKUP_SPACE_FACTOR,
 				headroomBytes: headroom,
 			}),
+			"BACKUP_DISK_SPACE",
 		);
 
 		for (const hook of plan.hooks.filter((item) => item.when === "pre")) {
@@ -537,11 +561,11 @@ export async function performAppBackup(
 		);
 
 		// Packing writes the archive beside the members: at most their size.
-		await checkSpace(membersBytes(archiveManifest.members) + headroom);
+		await checkSpace(
+			membersBytes(archiveManifest.members) + headroom,
+			"BACKUP_DISK_SPACE_PACK",
+		);
 
-		const backupKeyInfo = config.BACKUP_ENCRYPTION
-			? await getOrCreateBackupKey()
-			: null;
 		const encryption = backupKeyInfo ? CURRENT_ARCHIVE_ENCRYPTION : null;
 		if (backupKeyInfo) {
 			log.event("backup.encrypting", { keyId: backupKeyInfo.id });

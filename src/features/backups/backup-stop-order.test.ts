@@ -46,6 +46,12 @@ const state = vi.hoisted(() => ({
 	duKb: 1024,
 	/** Member sizes of the app's previous successful backups. */
 	history: [] as { path: string; kind: string; size: number }[][],
+	/** When the last successful backup was made (default: now). */
+	lastAt: null as Date | null,
+	/** The backup key cannot be read or created. */
+	keyFails: false,
+	/** The tools image has no openssl. */
+	noOpenssl: false,
 	/** Members of the archive being built (`buildManifest`). */
 	members: [] as { path: string; kind: string; size: number }[],
 	/** Commands run, in order (disk checks included). */
@@ -119,19 +125,28 @@ vi.mock("#/config/server.ts", () => ({
 		BACKUP_SIZE_HISTORY: 5,
 		BACKUP_SHRINK_RATIO: 0.5,
 		BACKUP_SHRINK_FLOOR_MB: 0,
+		BACKUP_SPACE_REMEASURE_DAYS: 7,
 	}),
 }));
 
 vi.mock("./backup-history.server", () => ({
 	recentBackupMembers: async (_appId: string, limit: number) =>
 		state.history.slice(0, limit),
+	lastBackupSizes: async () =>
+		state.history[0]
+			? { members: state.history[0], createdAt: state.lastAt ?? new Date() }
+			: null,
 }));
 vi.mock("./backup-key.server", () => ({
-	getOrCreateBackupKey: async () => ({
-		key: "ab".repeat(32),
-		id: "key-id-1",
-		createdAt: "",
-	}),
+	ensureBackupKey: async () => {
+		if (state.keyFails) throw new Error("settings table unreachable");
+		return {
+			key: "ab".repeat(32),
+			id: "key-id-1",
+			createdAt: "",
+			source: "generated",
+		};
+	},
 }));
 
 vi.mock("#/features/apps/app-jobs.server.ts", () => ({
@@ -242,6 +257,7 @@ vi.mock("#/server/services/backup/archive.ts", () => ({
 	fileDigestCommand: () => "NOOP",
 	hookCommand: (container: string) => `HOOK ${container}`,
 	MANIFEST_FILE: "manifest.json",
+	opensslProbeCommand: () => "OPENSSL?",
 	packCommand: (
 		_image: string,
 		_work: string,
@@ -290,6 +306,9 @@ const fakeExecutor = {
 			return ok(lines.map(() => String(state.duKb)).join("\n"));
 		}
 		if (command.startsWith("PACK ")) return ok();
+		if (command === "OPENSSL?") {
+			return state.noOpenssl ? { stdout: "", stderr: "", exitCode: 1 } : ok();
+		}
 		if (command === "CONFIG") {
 			const volumes = (state.backup as TemplateBackup).volumes;
 			return ok(
@@ -437,6 +456,9 @@ beforeEach(() => {
 	state.freeKb = 100 * 1024 * 1024;
 	state.duKb = 1024;
 	state.history = [];
+	state.lastAt = null;
+	state.keyFails = false;
+	state.noOpenssl = false;
 	state.members = [];
 	state.commands = [];
 	state.inputs = [];
@@ -855,7 +877,7 @@ describe("disk space before a backup (BACKUP_DISK_SPACE)", () => {
 			command.includes("du -sk"),
 		);
 		expect(measure).toContain("docker volume inspect -- 'appwrite-uploads'");
-		expect(measure).toContain("TOOLS du -sk /src");
+		expect(measure).toContain("TOOLS set -o pipefail; du -sk /src | cut -f1");
 		expect(state.steps).toEqual([]);
 	});
 
@@ -894,13 +916,42 @@ describe("disk space before a backup (BACKUP_DISK_SPACE)", () => {
 		});
 	});
 
-	it("checks again with the real member sizes before packing", async () => {
+	it("measures again when the last backup is older than BACKUP_SPACE_REMEASURE_DAYS (larger wins)", async () => {
+		state.history = [
+			[{ path: "volumes/0.tar", kind: "volume", size: 1 * GiB }],
+		];
+		state.lastAt = new Date(Date.now() - 8 * 86_400_000);
+		state.duKb = kib(3 * GiB);
+		state.freeKb = kib(5 * GiB);
+		await expect(backup(appwrite)).rejects.toMatchObject({
+			code: "BACKUP_DISK_SPACE",
+			params: { needed: { $bytes: 6 * GiB + 1024 * 1024 } },
+		});
+		expect(state.steps).toEqual([]);
+		// A fresh measurement smaller than the history keeps the history.
+		state.commands = [];
+		state.duKb = 1;
+		state.history = [
+			[{ path: "volumes/0.tar", kind: "volume", size: 3 * GiB }],
+		];
+		await expect(backup(appwrite)).rejects.toMatchObject({
+			code: "BACKUP_DISK_SPACE",
+			params: { needed: { $bytes: 6 * GiB + 1024 * 1024 } },
+		});
+		expect(state.commands.some((command) => command.includes("du -sk"))).toBe(
+			true,
+		);
+	});
+
+	it("checks again with the real member sizes before packing (its own code)", async () => {
 		state.history = [[{ path: "volumes/0.tar", kind: "volume", size: 1024 }]];
 		state.members = [{ path: "volumes/0.tar", kind: "volume", size: 20 * GiB }];
 		state.freeKb = kib(10 * GiB);
 		await expect(backup(appwrite)).rejects.toMatchObject({
-			code: "BACKUP_DISK_SPACE",
+			code: "BACKUP_DISK_SPACE_PACK",
 		});
+		// The hooks and stops did run: the message must not say otherwise.
+		expect(state.steps).toContain("pre_hook");
 		expect(state.commands.some((command) => command.startsWith("PACK "))).toBe(
 			false,
 		);
@@ -910,6 +961,28 @@ describe("disk space before a backup (BACKUP_DISK_SPACE)", () => {
 });
 
 describe("archive encryption (on by default)", () => {
+	it("a backup key failure stops nothing", async () => {
+		state.keyFails = true;
+		await expect(backup(appwrite)).rejects.toThrow();
+		expect(state.steps).toEqual([]);
+		expect(state.recorded.size).toBe(0);
+		expect(
+			state.commands.some((command) => command.startsWith("COMPOSE")),
+		).toBe(false);
+	});
+
+	it("a tools image without openssl fails coded before anything stops", async () => {
+		state.noOpenssl = true;
+		await expect(backup(appwrite)).rejects.toMatchObject({
+			code: "BACKUP_TOOLS_NO_OPENSSL",
+			params: { image: "tools" },
+		});
+		expect(state.steps).toEqual([]);
+		expect(state.updates.at(-1)).toMatchObject({
+			errorCode: "BACKUP_TOOLS_NO_OPENSSL",
+		});
+	});
+
 	it("packs encrypted with the key on stdin only and records scheme and key id", async () => {
 		const key = "ab".repeat(32);
 		await backup(appwrite);
