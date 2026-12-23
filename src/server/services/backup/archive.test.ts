@@ -235,7 +235,7 @@ describe("commands", () => {
 		expect(
 			ensureToolsImageCommand({ image: tools, baseImage: "alpine:3.22" }),
 		).toBe(
-			"docker image inspect 'nitrobase-backup-tools:1' >/dev/null 2>&1 || printf '%s\\n' 'FROM alpine:3.22' 'RUN apk add --no-cache tar zstd coreutils findutils attr openssl' | docker build -q -t 'nitrobase-backup-tools:1' -",
+			"docker image inspect 'nitrobase-backup-tools:1' >/dev/null 2>&1 || printf '%s\\n' 'FROM alpine:3.22' 'RUN apk add --no-cache tar zstd coreutils findutils attr openssl sqlite' | docker build -q -t 'nitrobase-backup-tools:1' -",
 		);
 	});
 

@@ -14,6 +14,8 @@ export type DrillCheckKind =
 	| "path"
 	| "database"
 	| "table"
+	/** A document collection (MongoDB). */
+	| "collection"
 	/** Removing the throwaway copy afterwards. */
 	| "cleanup";
 
@@ -32,11 +34,15 @@ export interface DrillFacts {
 	bytes?: number;
 	/** SQL errors of the database load. */
 	errors?: number;
+	/** Keys (Valkey/Redis: all numbered databases). */
+	keys?: number;
+	/** Documents of a collection (MongoDB). */
+	documents?: number;
 }
 
 export interface DrillCheck {
 	kind: DrillCheckKind;
-	/** Volume key, app path, strategy id or `schema.table`. */
+	/** Volume key, app path, strategy id, `schema.table` or a collection. */
 	name: string;
 	/** Database the table is in (multi-database dumps). */
 	scope?: string;

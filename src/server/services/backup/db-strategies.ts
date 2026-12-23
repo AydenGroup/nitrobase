@@ -10,6 +10,15 @@ import {
 	parseMysqlExpected,
 } from "./inspect";
 import {
+	compareMongo,
+	compareRedis,
+	compareSqlite,
+	mongoCountsScript,
+	parseMongoCounts,
+	REDIS_ACTUAL_SCRIPT,
+	sqliteFactsScript,
+} from "./inspect-nosql";
+import {
 	assertContainer,
 	assertRole,
 	type DatabaseStrategy,
@@ -193,6 +202,15 @@ const sqlite = define({
 				`docker exec -i ${q(assertContainer(container))} sh -c ${q(
 					`cat > ${q(tmp)} && mv -f ${q(tmp)} ${q(params.path)}`,
 				)}`,
+			// Tables and rows of the dump file (tools image) vs the restored
+			// file (the container's binary), and its integrity check.
+			inspect: {
+				expectedScript: sqliteFactsScript("sqlite3"),
+				actualCommand: (container) =>
+					`docker exec ${q(assertContainer(container))} sh -c ${q(sqliteFactsScript('"$2"'))} sh ${q(params.path)} ${q(params.binary)}`,
+				compare: (expected, actual) => compareSqlite(expected, actual),
+				afterRestart: true,
+			},
 		};
 	},
 });
@@ -239,10 +257,18 @@ const redis = define({
 			`printf 'file appendonly.aof.1.base.rdb seq 1 type b\nfile appendonly.aof.1.incr.aof seq 1 type i\n' > ${aof}/appendonly.aof.manifest || exit 1`,
 			`mv -f "$f" ${dir}/dump.rdb`,
 		].join("; ");
+		// valkey-cli → valkey-check-rdb, redis-cli → redis-check-rdb.
+		const checkRdb = params.cli.replace(/-cli$/, "-check-rdb");
 		return {
 			id: "redis-rdb",
 			file: "dump.rdb",
 			restartAfterRestore: true,
+			inspect: {
+				actualCommand: (container) =>
+					`docker exec ${q(assertContainer(container))} sh -c ${q(`${auth}\n${REDIS_ACTUAL_SCRIPT}`)} sh ${dir} ${q(checkRdb)}`,
+				compare: (_expected, actual) => compareRedis(actual),
+				afterRestart: true,
+			},
 			dumpCommand: (container) =>
 				`docker exec ${q(assertContainer(container))} sh -c ${q(dump)}`,
 			restoreCommand: (container) =>
@@ -272,9 +298,29 @@ const mongodb = define({
 				`${tool} --quiet --config "$f" --username "$(printenv ${params.user_env})" --authenticationDatabase admin ${flags}`,
 				's=$?; rm -f "$f"; exit $s',
 			].join("; ");
+		const counts = (method: "estimated" | "exact") =>
+			mongoCountsScript({
+				userEnv: params.user_env,
+				passwordEnv: params.password_env,
+				method,
+			});
+		const mongosh = (container: string, script: string) =>
+			`docker exec ${q(assertContainer(container))} mongosh --quiet --norc --host 127.0.0.1 --eval ${q(script)}`;
 		return {
 			id: "mongodb-archive",
 			file: "mongodb.archive",
+			// Collection metadata (no scan of a live database), around the dump.
+			sourceCounts: {
+				method: "estimated",
+				command: (container) => mongosh(container, counts("estimated")),
+				parse: parseMongoCounts,
+			},
+			// The restored copy is counted exactly.
+			inspect: {
+				actualCommand: (container) => mongosh(container, counts("exact")),
+				compare: (_expected, actual, captured) =>
+					compareMongo(actual, captured),
+			},
 			dumpCommand: (container) =>
 				`docker exec ${q(assertContainer(container))} sh -c ${q(login("mongodump", "--archive"))}`,
 			restoreCommand: (container) =>

@@ -31,8 +31,10 @@ export function drillStatus(
  */
 export function capChecks(checks: DrillCheck[], max: number): DrillCheck[] {
 	if (checks.length <= max) return checks;
+	const perItem = (check: DrillCheck) =>
+		check.kind === "table" || check.kind === "collection";
 	const rank = (check: DrillCheck) =>
-		check.kind !== "table" ? 0 : check.status === "passed" ? 2 : 1;
+		!perItem(check) ? 0 : check.status === "passed" ? 2 : 1;
 	const kept = checks
 		.map((check, index) => ({ check, index }))
 		.sort((a, b) => rank(a.check) - rank(b.check) || a.index - b.index)

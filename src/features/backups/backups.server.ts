@@ -3,6 +3,7 @@ import {
 	destinationCapabilities,
 	type UploadHash,
 } from "#/config/backup-drivers.ts";
+import type { BackupSourceCounts } from "#/config/backup-members.ts";
 import { DATABASE_TEMPLATE_ID } from "#/config/database-engines.ts";
 import { databaseRowRequirements } from "#/config/permissions.ts";
 import { getConfig } from "#/config/server.ts";
@@ -97,6 +98,7 @@ import {
 	CURRENT_ARCHIVE_ENCRYPTION,
 	keyInput,
 } from "#/server/services/backup/encryption.ts";
+import { stableCounts } from "#/server/services/backup/inspect-nosql.ts";
 import { rcloneFailure } from "#/server/services/backup/rclone.ts";
 import {
 	ownedBy,
@@ -104,6 +106,7 @@ import {
 	retentionByPolicy,
 	selectExpired,
 } from "#/server/services/backup/retention.ts";
+import type { SourceCountsCapture } from "#/server/services/backup/strategy.ts";
 import {
 	localHashCommand,
 	parseLocalHash,
@@ -421,6 +424,8 @@ export async function performAppBackup(
 			}
 		};
 		const dumpService = strategy && databaseService ? databaseService : null;
+		/** What the database held around its dump (engines that need it). */
+		let sourceCounts: BackupSourceCounts | null = null;
 		// What runs is read from the server (compose ps), never from
 		// `apps.status`: an app left in `error` by a failed job may still run
 		// every container, and copying its live volumes corrupts the archive
@@ -461,11 +466,33 @@ export async function performAppBackup(
 				});
 				await stopServices(phases.beforeDump);
 			}
+			const dumpContainer = containerName(app.folder, dumpService);
+			const before = await readSourceCounts(
+				executor,
+				strategy.sourceCounts,
+				dumpContainer,
+			);
 			log.event("backup.dumping", { strategy: strategy.id });
 			await exec(
-				`${strategy.dumpCommand(containerName(app.folder, dumpService))} > ${shellQuote(`${work}/members/db/${strategy.file}`)}`,
+				`${strategy.dumpCommand(dumpContainer)} > ${shellQuote(`${work}/members/db/${strategy.file}`)}`,
 				"BACKUP_DUMP_FAILED",
 			);
+			const after = before
+				? await readSourceCounts(executor, strategy.sourceCounts, dumpContainer)
+				: null;
+			if (strategy.sourceCounts && before && after) {
+				sourceCounts = stableCounts(
+					strategy.sourceCounts.method,
+					before,
+					after,
+				);
+				log.event("backup.counts_recorded", {
+					count: sourceCounts.items.length,
+					changed: sourceCounts.changed.length,
+				});
+			} else if (strategy.sourceCounts) {
+				log.event("backup.counts_skipped");
+			}
 			remaining = phases.afterDump;
 		}
 		if (remaining.length) {
@@ -645,7 +672,11 @@ export async function performAppBackup(
 				encryption,
 				keyId: backupKeyInfo?.id ?? null,
 				warnings: uploadWarning ? [uploadWarning] : null,
-				members: memberSizes(archiveManifest),
+				members: memberSizes(archiveManifest).map((member) =>
+					member.kind === "db" && sourceCounts
+						? { ...member, counts: sourceCounts }
+						: member,
+				),
 				durationMs: Date.now() - startedAt.getTime(),
 				finishedAt: new Date(),
 			})
@@ -738,6 +769,24 @@ export async function performAppBackup(
 		if (session) await ctx.setWorkDir?.(null);
 		executor.close();
 	}
+}
+
+/**
+ * Counts of the live database (a strategy's `sourceCounts`), read only;
+ * null when it cannot be read: the backup goes on without them (a drill
+ * then checks presence only).
+ */
+async function readSourceCounts(
+	executor: Executor,
+	capture: SourceCountsCapture | undefined,
+	container: string,
+): Promise<BackupSourceCounts["items"] | null> {
+	if (!capture) return null;
+	const result = await executor
+		.exec(capture.command(container), { timeoutMs: 5 * 60_000 })
+		.catch(() => null);
+	if (!result || result.exitCode !== 0) return null;
+	return capture.parse(result.stdout);
 }
 
 /** Lazy hash of a staged archive on the server (upload verification). */

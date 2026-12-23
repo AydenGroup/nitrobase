@@ -14,6 +14,7 @@ export const drillCheckKindLabels = {
 	path: msg({ id: "Folder" }),
 	database: msg({ id: "Database" }),
 	table: msg({ id: "Table" }),
+	collection: msg({ id: "Collection" }),
 	cleanup: msg({ id: "Cleanup" }),
 } satisfies Record<DrillCheckKind, MessageDescriptor>;
 
@@ -40,6 +41,20 @@ export function formatDrillFacts(
 	}
 	if (facts.hasRows !== undefined) {
 		parts.push(facts.hasRows ? i18n._("has rows") : i18n._("empty"));
+	}
+	if (facts.keys !== undefined) {
+		parts.push(
+			i18n._("{count, plural, one {# key} other {# keys}}", {
+				count: facts.keys,
+			}),
+		);
+	}
+	if (facts.documents !== undefined) {
+		parts.push(
+			i18n._("{count, plural, one {# document} other {# documents}}", {
+				count: facts.documents,
+			}),
+		);
 	}
 	if (facts.files !== undefined) {
 		parts.push(

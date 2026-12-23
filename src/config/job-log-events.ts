@@ -368,6 +368,16 @@ export const jobLogEvents = {
 			id: "Compared {count, plural, one {# table} other {# tables}} with the dump ({failed} different)",
 		}),
 	),
+	"drill.database_compared": info<{ count: number; failed: number }>(
+		msg({
+			id: "Compared the restored database with the backup ({count, plural, one {# check} other {# checks}}, {failed} different)",
+		}),
+	),
+	"drill.sqlite_checked": info<{ count: number; failed: number }>(
+		msg({
+			id: "Checked the integrity of {count, plural, one {# SQLite database} other {# SQLite databases}} ({failed} damaged)",
+		}),
+	),
 	"drill.not_compared": warning<{ strategy: string }>(
 		msg({
 			id: "Warning: {strategy} databases are loaded but their contents are not compared",
@@ -880,6 +890,16 @@ export const jobLogEvents = {
 	"backup.encrypting": info<{ keyId: string }>(
 		msg({
 			id: "Compressing and encrypting with the instance backup key {keyId}...",
+		}),
+	),
+	"backup.counts_recorded": info<{ count: number; changed: number }>(
+		msg({
+			id: "Counted {count, plural, one {# collection} other {# collections}} around the dump for restore drills ({changed} changed while it ran)",
+		}),
+	),
+	"backup.counts_skipped": warning(
+		msg({
+			id: "Warning: the database could not be counted around the dump; restore drills of this backup will check presence only",
 		}),
 	),
 	"backup.uploading": info<{ size: CodedValue }>(

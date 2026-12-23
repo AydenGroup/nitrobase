@@ -313,7 +313,7 @@ export async function removeEverything(projects: string[]): Promise<void> {
 		]);
 	}
 	spawnSync("docker", ["rm", "-f", DB]);
-	spawnSync("docker", ["image", "rm", `${P}-tools:3`]);
+	spawnSync("docker", ["image", "rm", `${P}-tools:4`]);
 	if (existsSync(ROOT)) {
 		// Files written by containers as root: removed from a container.
 		spawnSync("docker", [

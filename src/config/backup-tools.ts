@@ -17,6 +17,8 @@ export const BACKUP_TOOLS_PACKAGES = [
 	"attr",
 	// Archive encryption (`openssl enc`, see backup/encryption.ts).
 	"openssl",
+	// Restore drills: SQLite integrity and row counts (backup/inspect-nosql.ts).
+	"sqlite",
 ] as const;
 
 /**

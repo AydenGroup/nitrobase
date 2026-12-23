@@ -294,13 +294,41 @@ describe("strategy inspect commands", () => {
 		expect(command).toContain("PREPARE drill FROM @drill");
 	});
 
-	it("sqlite, redis and mongodb have no row-level inspection (v1)", () => {
-		for (const type of ["sqlite", "redis", "mongodb"] as const) {
+	it("sqlite, redis and mongodb inspect too (v2)", () => {
+		const build = (type: "sqlite" | "redis" | "mongodb") => {
 			const definition = databaseStrategies[type];
-			const params = definition.params.parse(
-				type === "sqlite" ? { path: "/data/app.db" } : {},
+			return definition.build(
+				definition.params.parse(
+					type === "sqlite" ? { path: "/data/app.db" } : {},
+				),
 			);
-			expect(definition.build(params).inspect).toBeUndefined();
-		}
+		};
+		const sqlite = build("sqlite");
+		expect(sqlite.inspect?.afterRestart).toBe(true);
+		expect(sqlite.inspect?.expectedScript).toContain("sqlite3 -batch");
+		expect(sqlite.inspect?.actualCommand("app-db")).toMatch(
+			/^docker exec 'app-db' sh -c [\s\S]* sh '\/data\/app\.db' 'sqlite3'$/,
+		);
+		const redis = build("redis");
+		expect(redis.inspect?.afterRestart).toBe(true);
+		expect(redis.inspect?.expectedScript).toBeUndefined();
+		expect(redis.inspect?.actualCommand("app-db")).toMatch(
+			/ sh '\/data' 'valkey-check-rdb'$/,
+		);
+		// The password stays in the container's environment.
+		expect(redis.inspect?.actualCommand("app-db")).toContain(
+			"printenv VALKEY_PASSWORD",
+		);
+		const mongo = build("mongodb");
+		expect(mongo.sourceCounts?.method).toBe("estimated");
+		expect(mongo.sourceCounts?.command("app-db")).toContain(
+			"estimatedDocumentCount()",
+		);
+		expect(mongo.inspect?.actualCommand("app-db")).toContain(
+			"countDocuments({})",
+		);
+		expect(mongo.inspect?.actualCommand("app-db")).toContain(
+			'process.env["MONGO_INITDB_ROOT_PASSWORD"]',
+		);
 	});
 });

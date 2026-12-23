@@ -581,7 +581,7 @@ const ConfigSchema = z.object({
 	BACKUP_TOOLS_IMAGE: z
 		.string()
 		.regex(/^[a-z0-9][a-z0-9._/-]*:[\w.-]+$/)
-		.default("nitrobase-backup-tools:3"),
+		.default("nitrobase-backup-tools:4"),
 	/** Root of the `local` destination driver on the server. */
 	BACKUP_LOCAL_ROOT: z
 		.string()

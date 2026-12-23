@@ -1,4 +1,5 @@
 import type { DrillCheck } from "#/config/backup-drill.ts";
+import type { BackupSourceCounts } from "#/config/backup-members.ts";
 import { shellQuote as q } from "#/server/services/executor.ts";
 import { TemplateError } from "#/server/services/templates/naming.ts";
 import { internalError } from "#/utils/error.ts";
@@ -39,6 +40,20 @@ export interface DatabaseStrategy {
 	 * the database as loaded, contents not compared).
 	 */
 	inspect?: DatabaseInspect;
+	/**
+	 * Counts read from the live database around the dump (stored on the
+	 * backup's dump member) for engines whose dump does not carry them.
+	 */
+	sourceCounts?: SourceCountsCapture;
+}
+
+/** How a strategy counts what its live database holds (read only). */
+export interface SourceCountsCapture {
+	method: BackupSourceCounts["method"];
+	/** Prints the counts (`docker exec`). */
+	command(container: string): string;
+	/** The printed counts; null when the output is not a complete list. */
+	parse(output: string): BackupSourceCounts["items"] | null;
 }
 
 /**
@@ -49,13 +64,26 @@ export interface DatabaseStrategy {
 export interface DatabaseInspect {
 	/**
 	 * `sh` script run in the tools image (no network, the dump read-only at
-	 * `"$1"`): prints the dump's facts.
+	 * `"$1"`): prints the dump's facts. Absent: the facts come from the
+	 * restored copy itself or from counts stored with the backup.
 	 */
-	expectedScript: string;
+	expectedScript?: string;
 	/** Prints the restored database's facts (`docker exec`). */
 	actualCommand(container: string): string;
-	/** Pure comparison of both outputs. */
-	compare(expected: string, actual: string): DrillCheck[];
+	/**
+	 * Pure comparison of both outputs (`expected` is empty without an
+	 * expected script) and of the counts stored with the backup, if any.
+	 */
+	compare(
+		expected: string,
+		actual: string,
+		captured: BackupSourceCounts | null,
+	): DrillCheck[];
+	/**
+	 * Read once the service restarted after the load (strategies with
+	 * `restartAfterRestore`: the data is only loaded on start).
+	 */
+	afterRestart?: boolean;
 }
 
 export function assertContainer(container: string): string {
