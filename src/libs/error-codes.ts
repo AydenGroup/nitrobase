@@ -532,6 +532,20 @@ export interface ErrorParamsMap
 	DRILL_ROWS_MISMATCH: Record<never, never>;
 	DRILL_DUMP_UNPARSED: Record<never, never>;
 	DRILL_DATABASE_NOT_COMPARED: Record<never, never>;
+	DRILL_INSPECT_UNREADABLE: Record<never, never>;
+	DRILL_RDB_UNREADABLE: Record<never, never>;
+	DRILL_KEYS_MISMATCH: Record<never, never>;
+	DRILL_NO_SOURCE_COUNTS: { count: number };
+	DRILL_COLLECTION_MISSING: Record<never, never>;
+	DRILL_DOCUMENTS_MISMATCH: Record<never, never>;
+	DRILL_CHANGED_DURING_BACKUP: Record<never, never>;
+	DRILL_SQLITE_INTEGRITY: { detail: string };
+	DRILL_SQLITE_PATH: Record<never, never>;
+	DRILL_SQLITE_UNAVAILABLE: Record<never, never>;
+	DRILL_SQLITE_VIRTUAL_TABLE: Record<never, never>;
+	DRILL_SQLITE_TABLE_NAME: Record<never, never>;
+	DRILL_SQLITE_TABLE_UNREADABLE: Record<never, never>;
+	DRILL_SQLITE_WAL_COPY: Record<never, never>;
 	DRILL_DATABASE_SQL_ERRORS: { count: number };
 	DRILL_MEMBER_SKIPPED: Record<never, never>;
 	DRILL_CHECKS_TRUNCATED: { count: number };
@@ -615,6 +629,8 @@ export interface ErrorParamsMap
 	BACKUP_SECONDARY_SAME: Record<never, never>;
 	BACKUP_SECONDARY_SAME_REMOTE: { destination: string };
 	BACKUP_COPY_STAGE_FAILED: { detail: string };
+	BACKUP_UPLOAD_MISMATCH: { expected: string; actual: string };
+	BACKUP_UPLOAD_UNVERIFIED: { destination: string };
 	SELF_BACKUP_DUMP_FAILED: { code: number; detail: string };
 	BACKUP_POLICY_CRON_INVALID: { cron: string };
 	BACKUP_POLICY_TOO_FREQUENT: { minutes: number };
@@ -2315,6 +2331,48 @@ export const errorCodes = {
 	DRILL_DATABASE_NOT_COMPARED: msg({
 		id: "Loaded without errors; this database type does not support comparing contents.",
 	}),
+	DRILL_INSPECT_UNREADABLE: msg({
+		id: "The restored database's contents could not be read: not compared.",
+	}),
+	DRILL_RDB_UNREADABLE: msg({
+		id: "The snapshot's key count could not be read (no check tool in the image): keys loaded, not compared.",
+	}),
+	DRILL_KEYS_MISMATCH: msg({
+		id: "The restored server does not hold the keys of the snapshot.",
+	}),
+	DRILL_NO_SOURCE_COUNTS: msg({
+		id: "{count, plural, one {# collection} other {# collections}} loaded; this backup has no document counts to compare with (taken before they were recorded).",
+	}),
+	DRILL_COLLECTION_MISSING: msg({
+		id: "The collection was in the database when it was backed up but is not in the restored copy.",
+	}),
+	DRILL_DOCUMENTS_MISMATCH: msg({
+		id: "The restored collection does not hold the documents counted when the backup was taken.",
+	}),
+	DRILL_CHANGED_DURING_BACKUP: msg({
+		id: "Its document count changed while the backup ran: not compared.",
+	}),
+	DRILL_SQLITE_INTEGRITY: msg({
+		id: "The SQLite integrity check failed: {detail}",
+	}),
+	DRILL_SQLITE_PATH: msg({
+		id: "The file's path cannot be opened read-only by SQLite: not checked.",
+	}),
+	DRILL_SQLITE_UNAVAILABLE: msg({
+		id: "No SQLite tool to read it with (sqlite3 is not in the image): not checked.",
+	}),
+	DRILL_SQLITE_VIRTUAL_TABLE: msg({
+		id: "A virtual table (its module may not be available here): rows not counted.",
+	}),
+	DRILL_SQLITE_TABLE_NAME: msg({
+		id: "The table's name holds a line break: rows not counted.",
+	}),
+	DRILL_SQLITE_TABLE_UNREADABLE: msg({
+		id: "The table's rows could not be counted.",
+	}),
+	DRILL_SQLITE_WAL_COPY: msg({
+		id: "The file and its write-ahead log could not be copied to be read: not checked.",
+	}),
 	DRILL_DATABASE_SQL_ERRORS: msg({
 		id: "Loaded with {count, plural, one {# SQL error} other {# SQL errors}} (see the job log).",
 	}),
@@ -2539,6 +2597,12 @@ export const errorCodes = {
 	}),
 	BACKUP_COPY_FAILED: msg({
 		id: "Copying the archive to {destination} failed: {reason}",
+	}),
+	BACKUP_UPLOAD_MISMATCH: msg({
+		id: "The uploaded object does not match the archive (expected {expected}, found {actual}).",
+	}),
+	BACKUP_UPLOAD_UNVERIFIED: msg({
+		id: "The upload to {destination} finished but could not be checked afterwards (listing the object failed).",
 	}),
 	BACKUP_SECONDARY_SAME: msg({
 		id: "The secondary destination must differ from the primary one.",

@@ -225,6 +225,11 @@ export type BackupDTO = Omit<
 	 * pruned at the next run); null: no retention rule judges it.
 	 */
 	keptBecause: RetentionReason[] | null;
+	/**
+	 * Restore-tested: the newest restore drill of this backup that passed
+	 * cleanly (`warning` does not count), whatever ran after it.
+	 */
+	drillPassed: { id: string; at: Date } | null;
 	/** Newest restore drill of this backup (none: never drilled). */
 	lastDrill: Pick<
 		BackupDrillDTO,
@@ -246,6 +251,18 @@ export interface AppBackupSummary {
 		sizeBytes: number | null;
 	} | null;
 	schedule: { enabled: boolean; cron: string } | null;
+	/** Restore drills of this app, as the backup page shows them. */
+	drill: {
+		/**
+		 * The viewer may schedule drills of this app and a drill of it could
+		 * start (same rules as a drill: template, sources, permissions).
+		 */
+		available: boolean;
+		/** Why not (coded), when not available. */
+		reason: ErrorInfo | null;
+		/** Finished time of the newest passed drill of any of its backups. */
+		lastPassedAt: Date | null;
+	};
 	/** The template stops services during a backup (consistent copy). */
 	stopsApp: boolean;
 	/** Median duration of recent successful backups (an upper bound of the stop). */

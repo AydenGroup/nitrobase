@@ -23,4 +23,27 @@ export interface BackupMemberSize {
 	/** Compose volume key or app-folder path it was taken from. */
 	source?: string;
 	size: number;
+	/**
+	 * Database dump only: what the database held when it was dumped, for
+	 * engines whose dump does not say (MongoDB). Absent on older backups
+	 * (a restore drill then checks presence only).
+	 */
+	counts?: BackupSourceCounts;
+}
+
+/**
+ * Counts taken from the live database just before and just after its
+ * dump. Only items whose count was the same both times are kept (the dump
+ * ran in between, so it holds that many); the others are listed as
+ * `changed` and not compared.
+ */
+export interface BackupSourceCounts {
+	/** `estimated`: collection metadata (cheap); `exact`: counted. */
+	method: "estimated" | "exact";
+	/**
+	 * `ttl`: the collection has a TTL index, so documents may expire between
+	 * the backup and a drill (fewer restored passes, more does not).
+	 */
+	items: { scope: string; name: string; count: number; ttl?: boolean }[];
+	changed: { scope: string; name: string }[];
 }

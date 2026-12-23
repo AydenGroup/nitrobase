@@ -3,7 +3,7 @@ import { renderCheckDetail } from "#/config/check-details.ts";
 import { getConfig } from "#/config/server.ts";
 import { db } from "#/db/index.ts";
 import { apps, domains } from "#/db/schema/apps.ts";
-import { backupPolicies, backups } from "#/db/schema/backups.ts";
+import { backupDrills, backupPolicies, backups } from "#/db/schema/backups.ts";
 import { auditEvents } from "#/db/schema/platform.ts";
 import { servers } from "#/db/schema/server.ts";
 import { resolveServerIps } from "#/features/apps/apps.server.ts";
@@ -15,6 +15,7 @@ import { notDrillApp } from "#/features/apps/drill-filter.ts";
 import { pruneRateLimits } from "#/features/auth/rate-limits.server.ts";
 import { pruneSessions } from "#/features/auth/sessions.server.ts";
 import { pruneOldJobs } from "#/features/deployments/deployments.server.ts";
+import { isDrillStale } from "#/server/services/backup/drill-stale.ts";
 import { emitEvent } from "#/server/services/events/bus.ts";
 import { schedule } from "#/server/services/scheduler.ts";
 import { pruneDeliveries } from "./dispatcher.server";
@@ -134,6 +135,58 @@ async function runBackupStaleCheck(now = new Date()): Promise<void> {
 	}
 }
 
+/**
+ * Apps whose policy schedules restore drills but none passed in
+ * BACKUP_DRILL_STALE_DAYS (rule: #/server/services/backup/drill-stale.ts).
+ * Daily, one event per app (`subject`: the app), deduped by the
+ * dispatcher like `backup.stale`.
+ */
+export async function runDrillStaleCheck(now = new Date()): Promise<void> {
+	const days = getConfig().BACKUP_DRILL_STALE_DAYS;
+	const policies = await db
+		.select({ policy: backupPolicies, app: apps })
+		.from(backupPolicies)
+		.innerJoin(apps, eq(apps.id, backupPolicies.appId))
+		.where(
+			and(
+				eq(backupPolicies.enabled, true),
+				isNotNull(backupPolicies.drillCron),
+				isNotNull(backupPolicies.appId),
+				notDrillApp(),
+			),
+		);
+	for (const { policy, app } of policies) {
+		const [passed] = await db
+			.select({
+				startedAt: backupDrills.startedAt,
+				finishedAt: backupDrills.finishedAt,
+			})
+			.from(backupDrills)
+			.where(
+				and(eq(backupDrills.appId, app.id), eq(backupDrills.status, "passed")),
+			)
+			.orderBy(desc(backupDrills.startedAt))
+			.limit(1);
+		const lastPassedAt = passed
+			? (passed.finishedAt ?? passed.startedAt)
+			: null;
+		if (!isDrillStale({ ...policy, appId: app.id }, lastPassedAt, now, days)) {
+			continue;
+		}
+		emitEvent({
+			id: "backup.drill_stale",
+			teamId: policy.teamId,
+			subject: app.id,
+			serverId: app.serverId,
+			appId: app.id,
+			params: {
+				days: String(days),
+				last: lastPassedAt ? { $date: lastPassedAt.toISOString() } : "",
+			},
+		});
+	}
+}
+
 async function pruneAudit(now = new Date()): Promise<void> {
 	const cutoff = new Date(
 		now.getTime() - getConfig().AUDIT_RETENTION_DAYS * 86_400_000,
@@ -145,8 +198,12 @@ async function pruneAudit(now = new Date()): Promise<void> {
 export function registerPlatformSchedules(): void {
 	const config = getConfig();
 	schedule("notify:cert-scan", config.CERT_SCAN_CRON, () => runCertScan());
+	// Same cron, separate jobs: one failing never skips the other.
 	schedule("notify:backup-stale", config.BACKUP_STALE_CRON, () =>
 		runBackupStaleCheck(),
+	);
+	schedule("notify:drill-stale", config.BACKUP_STALE_CRON, () =>
+		runDrillStaleCheck(),
 	);
 	schedule("platform:rate-limits", config.RATE_LIMIT_PRUNE_CRON, async () => {
 		await pruneRateLimits(

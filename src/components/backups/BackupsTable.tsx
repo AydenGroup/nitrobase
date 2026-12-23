@@ -18,6 +18,7 @@ import {
 	Download,
 	Lock,
 	MoreHorizontal,
+	ShieldCheck,
 	TriangleAlert,
 } from "lucide-react";
 import { useState } from "react";
@@ -275,7 +276,18 @@ export const BackupsTable: React.FC<{
 								color="yellow"
 								leftSection={<TriangleAlert size={10} />}
 							>
-								{i18n._("smaller than usual")}
+								{row.warnings.every(
+									(warning) => warning.code === "BACKUP_UPLOAD_UNVERIFIED",
+								)
+									? i18n._("upload not checked")
+									: row.warnings.some(
+												(warning) =>
+													warning.code === "BACKUP_UPLOAD_UNVERIFIED",
+											)
+										? i18n._("{count} warnings", {
+												count: row.warnings.length,
+											})
+										: i18n._("smaller than usual")}
 							</Badge>
 						</Tooltip>
 					)}
@@ -296,7 +308,38 @@ export const BackupsTable: React.FC<{
 							</Badge>
 						</Tooltip>
 					)}
-					{row.lastDrill && (
+					{row.drillPassed && (
+						<UnstyledButton
+							onClick={() => setDrillId(row.drillPassed?.id ?? null)}
+							aria-label={i18n._("Restore drill result")}
+						>
+							<Tooltip
+								multiline
+								w={320}
+								label={i18n._(
+									"Restore-tested: a restore drill of this backup passed on {date} (restored into a throwaway copy and matched the archive).",
+									{
+										date: formatDate(i18n.locale, row.drillPassed.at, {
+											dateStyle: "medium",
+											timeStyle: "short",
+										}),
+									},
+								)}
+							>
+								<Badge
+									size="xs"
+									variant="light"
+									color="green"
+									leftSection={<ShieldCheck size={10} />}
+									style={{ cursor: "pointer" }}
+								>
+									{i18n._("restore-tested")}
+								</Badge>
+							</Tooltip>
+						</UnstyledButton>
+					)}
+					{/* A later drill that did not pass is still shown. */}
+					{row.lastDrill && row.lastDrill.id !== row.drillPassed?.id && (
 						<UnstyledButton
 							onClick={() => setDrillId(row.lastDrill?.id ?? null)}
 							aria-label={i18n._("Restore drill result")}

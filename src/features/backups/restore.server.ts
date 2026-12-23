@@ -492,14 +492,19 @@ export function restoreData(
 				await ctx.addWarnings?.(other.length);
 				ctx.event("restore.db_errors", { count: other.length });
 			}
-			// Loaded, before a restart or a plugin step changes anything.
-			await report?.databaseLoaded?.({
-				executor,
-				strategy,
-				container: containerName(app.folder, databaseService),
-				dumpMember: dump.path,
-				sqlErrors: other.length,
-			});
+			const loaded = () =>
+				report?.databaseLoaded?.({
+					executor,
+					strategy,
+					container: containerName(app.folder, databaseService),
+					dumpMember: dump.path,
+					sqlErrors: other.length,
+				});
+			// Loaded, before a restart or a plugin step changes anything
+			// (engines that load their files on start: after the restart).
+			const afterRestart =
+				!!strategy.restartAfterRestore && !!strategy.inspect?.afterRestart;
+			if (!afterRestart) await loaded();
 			if (strategy.restartAfterRestore) {
 				await exec(
 					composeLifecycleCommand(location, [
@@ -513,6 +518,7 @@ export function restoreData(
 						}),
 				);
 			}
+			if (afterRestart) await loaded();
 			const afterRestore = serverPlugins[app.templateId]?.afterRestoreData;
 			if (afterRestore) {
 				// A restart doesn't wait for health: the plugin step queries it.

@@ -1,5 +1,9 @@
 import { and, desc, eq, inArray, isNull, ne, or, type SQL } from "drizzle-orm";
-import { destinationCapabilities } from "#/config/backup-drivers.ts";
+import {
+	destinationCapabilities,
+	type UploadHash,
+} from "#/config/backup-drivers.ts";
+import type { BackupSourceCounts } from "#/config/backup-members.ts";
 import { DATABASE_TEMPLATE_ID } from "#/config/database-engines.ts";
 import { databaseRowRequirements } from "#/config/permissions.ts";
 import { getConfig } from "#/config/server.ts";
@@ -43,6 +47,7 @@ import {
 	backupStopPhases,
 	type CustomComposeSpec,
 } from "#/features/templates/schema.ts";
+import type { ErrorInfo } from "#/libs/coded.ts";
 import { clip } from "#/libs/format.ts";
 import { databaseStrategyFor } from "#/plugins/server.ts";
 import {
@@ -93,6 +98,7 @@ import {
 	CURRENT_ARCHIVE_ENCRYPTION,
 	keyInput,
 } from "#/server/services/backup/encryption.ts";
+import { stableCounts } from "#/server/services/backup/inspect-nosql.ts";
 import { rcloneFailure } from "#/server/services/backup/rclone.ts";
 import {
 	ownedBy,
@@ -100,6 +106,11 @@ import {
 	retentionByPolicy,
 	selectExpired,
 } from "#/server/services/backup/retention.ts";
+import type { SourceCountsCapture } from "#/server/services/backup/strategy.ts";
+import {
+	localHashCommand,
+	parseLocalHash,
+} from "#/server/services/backup/upload-verify.ts";
 import {
 	errorColumns,
 	errorInfoOf,
@@ -116,6 +127,7 @@ import { getDestinationRow, pickServer } from "./destinations.server";
 import { assertFreeSpace } from "./disk-space.server";
 import { newWorkDir, openRclone, type RcloneSession } from "./rclone.server";
 import type { BackupDTO, BackupRow, DestinationRow, PolicyRow } from "./schema";
+import { verifyUpload } from "./upload-verify.server";
 
 /** Decrypted content of `env.enc` (instance key). */
 export interface EnvPayload {
@@ -412,6 +424,8 @@ export async function performAppBackup(
 			}
 		};
 		const dumpService = strategy && databaseService ? databaseService : null;
+		/** What the database held around its dump (engines that need it). */
+		let sourceCounts: BackupSourceCounts | null = null;
 		// What runs is read from the server (compose ps), never from
 		// `apps.status`: an app left in `error` by a failed job may still run
 		// every container, and copying its live volumes corrupts the archive
@@ -452,11 +466,33 @@ export async function performAppBackup(
 				});
 				await stopServices(phases.beforeDump);
 			}
+			const dumpContainer = containerName(app.folder, dumpService);
+			const before = await readSourceCounts(
+				executor,
+				strategy.sourceCounts,
+				dumpContainer,
+			);
 			log.event("backup.dumping", { strategy: strategy.id });
 			await exec(
-				`${strategy.dumpCommand(containerName(app.folder, dumpService))} > ${shellQuote(`${work}/members/db/${strategy.file}`)}`,
+				`${strategy.dumpCommand(dumpContainer)} > ${shellQuote(`${work}/members/db/${strategy.file}`)}`,
 				"BACKUP_DUMP_FAILED",
 			);
+			const after = before
+				? await readSourceCounts(executor, strategy.sourceCounts, dumpContainer)
+				: null;
+			if (strategy.sourceCounts && before && after) {
+				sourceCounts = stableCounts(
+					strategy.sourceCounts.method,
+					before,
+					after,
+				);
+				log.event("backup.counts_recorded", {
+					count: sourceCounts.items.length,
+					changed: sourceCounts.changed.length,
+				});
+			} else if (strategy.sourceCounts) {
+				log.event("backup.counts_skipped");
+			}
 			remaining = phases.afterDump;
 		}
 		if (remaining.length) {
@@ -616,6 +652,15 @@ export async function performAppBackup(
 		if (upload.exitCode !== 0) {
 			throw rcloneFailure("upload", redact(upload.stderr), log);
 		}
+		const uploadWarning = await verifyUpload({
+			session,
+			destination: input.destination,
+			key,
+			size: digest.size,
+			localHash: stagedHash(exec, `${work}/${archiveFile}`),
+			log,
+			signal: ctx.signal,
+		});
 
 		const [done] = await db
 			.update(backups)
@@ -626,7 +671,12 @@ export async function performAppBackup(
 				checksum: digest.sha256,
 				encryption,
 				keyId: backupKeyInfo?.id ?? null,
-				members: memberSizes(archiveManifest),
+				warnings: uploadWarning ? [uploadWarning] : null,
+				members: memberSizes(archiveManifest).map((member) =>
+					member.kind === "db" && sourceCounts
+						? { ...member, counts: sourceCounts }
+						: member,
+				),
 				durationMs: Date.now() - startedAt.getTime(),
 				finishedAt: new Date(),
 			})
@@ -636,6 +686,9 @@ export async function performAppBackup(
 			key,
 			sha256: digest.sha256.slice(0, 16),
 		});
+		if (uploadWarning) {
+			await reportUnverifiedUpload(done, uploadWarning, input.actor, ctx);
+		}
 		await reportSizeAnomalies(done, input.actor, log, ctx).catch(() => {
 			// Best effort: the backup is stored and recorded already.
 		});
@@ -718,6 +771,68 @@ export async function performAppBackup(
 	}
 }
 
+/** One read of the live database's counts (metadata only: seconds). */
+const SOURCE_COUNTS_TIMEOUT_MS = 60_000;
+
+/**
+ * Counts of the live database (a strategy's `sourceCounts`), read only;
+ * null when it cannot be read: the backup goes on without them (a drill
+ * then checks presence only).
+ */
+async function readSourceCounts(
+	executor: Executor,
+	capture: SourceCountsCapture | undefined,
+	container: string,
+): Promise<BackupSourceCounts["items"] | null> {
+	if (!capture) return null;
+	// Read while the app may be stopped for the backup: keep it short.
+	const result = await executor
+		.exec(capture.command(container), { timeoutMs: SOURCE_COUNTS_TIMEOUT_MS })
+		.catch(() => null);
+	if (!result || result.exitCode !== 0) return null;
+	return capture.parse(result.stdout);
+}
+
+/** Lazy hash of a staged archive on the server (upload verification). */
+export function stagedHash(
+	exec: (command: string, failure: CommandFailure) => Promise<string>,
+	file: string,
+): (hash: UploadHash) => Promise<string | null> {
+	return async (hash) =>
+		parseLocalHash(
+			await exec(localHashCommand(file, hash), "ARCHIVE_READ_FAILED"),
+			hash,
+		);
+}
+
+/**
+ * A stored backup or copy whose upload could not be checked: a job
+ * warning (the row already carries the coded warning) and a
+ * `backup.upload_unverified` notification.
+ */
+export async function reportUnverifiedUpload(
+	backup: Pick<BackupRow, "id" | "teamId" | "serverId" | "appId" | "createdAt">,
+	warning: ErrorInfo,
+	actor: Pick<Actor, "userId">,
+	ctx: JobContext,
+	target?: string,
+): Promise<void> {
+	await ctx.addWarnings?.(1);
+	emitEvent({
+		id: "backup.upload_unverified",
+		teamId: backup.teamId,
+		userId: actor.userId,
+		subject: backup.id,
+		serverId: backup.serverId ?? undefined,
+		appId: backup.appId ?? undefined,
+		params: {
+			...(target ? { target } : {}),
+			destination: String(warning.params?.destination ?? ""),
+			warning: { $error: warning },
+		},
+	});
+}
+
 /**
  * Compare a new backup's member sizes with the app's previous successful
  * backups: a member much smaller than usual, or gone, is stored as a
@@ -741,8 +856,13 @@ async function reportSizeAnomalies(
 		floorBytes: config.BACKUP_SHRINK_FLOOR_MB * 1024 * 1024,
 	});
 	if (warnings.length === 0) return;
-	await db.update(backups).set({ warnings }).where(eq(backups.id, backup.id));
-	backup.warnings = warnings;
+	// Kept beside warnings recorded earlier (an unverified upload).
+	const all = [...(backup.warnings ?? []), ...warnings];
+	await db
+		.update(backups)
+		.set({ warnings: all })
+		.where(eq(backups.id, backup.id));
+	backup.warnings = all;
 	for (const warning of warnings) {
 		log.event("job.warning", { warning: { $error: warning } });
 	}
@@ -892,11 +1012,30 @@ export async function copyToSecondary(
 		if (upload.exitCode !== 0) {
 			throw rcloneFailure("upload", session.redact(upload.stderr), log);
 		}
+		const copySession = session;
+		const uploadWarning = await verifyUpload({
+			session: copySession,
+			destination,
+			key,
+			size: primary.sizeBytes ?? 0,
+			localHash: stagedHash(
+				(command, failure) =>
+					run(executor, log, command, failure, {
+						quiet: true,
+						timeoutMs: getConfig().BACKUP_JOB_TIMEOUT_MS,
+					}),
+				// The same bytes (the copy is a link or copy of it).
+				`${input.primarySession.workDir}/${input.archiveFile}`,
+			),
+			log,
+			signal: ctx.signal,
+		});
 		const [copy] = await db
 			.update(backups)
 			.set({
 				status: "success",
 				path: key,
+				warnings: uploadWarning ? [uploadWarning] : null,
 				sizeBytes: primary.sizeBytes,
 				checksum: primary.checksum,
 				encryption: primary.encryption,
@@ -909,6 +1048,15 @@ export async function copyToSecondary(
 			.returning();
 		stored = copy;
 		log.event("backup.copy_stored", { destination: destination.name, key });
+		if (uploadWarning) {
+			await reportUnverifiedUpload(
+				copy,
+				uploadWarning,
+				input.actor,
+				ctx,
+				input.target,
+			);
+		}
 	} catch (error) {
 		const safe = redactError(
 			error,
@@ -1366,9 +1514,11 @@ export async function listBackups(
 		.orderBy(desc(backups.createdAt))
 		.limit(500);
 	const drills = await lastDrills(rows.map((row) => row.id));
+	const passed = await lastPassedDrills(rows.map((row) => row.id));
 	const kept = await keptBecause(rows);
 	return rows.map((row) => ({
 		...row,
+		drillPassed: passed.get(row.id) ?? null,
 		lastDrill: drills.get(row.id) ?? null,
 		keptBecause: kept.get(row.id) ?? null,
 	}));
@@ -1439,6 +1589,35 @@ async function lastDrills(
 	return new Map(
 		rows.flatMap(({ backupId, ...drill }) =>
 			backupId ? [[backupId, drill] as const] : [],
+		),
+	);
+}
+
+/** Newest passed restore drill of each backup (the "restore-tested" badge). */
+async function lastPassedDrills(
+	backupIds: string[],
+): Promise<Map<string, NonNullable<BackupDTO["drillPassed"]>>> {
+	if (backupIds.length === 0) return new Map();
+	const rows = await db
+		.selectDistinctOn([backupDrills.backupId], {
+			backupId: backupDrills.backupId,
+			id: backupDrills.id,
+			startedAt: backupDrills.startedAt,
+			finishedAt: backupDrills.finishedAt,
+		})
+		.from(backupDrills)
+		.where(
+			and(
+				inArray(backupDrills.backupId, backupIds),
+				eq(backupDrills.status, "passed"),
+			),
+		)
+		.orderBy(backupDrills.backupId, desc(backupDrills.startedAt));
+	return new Map(
+		rows.flatMap(({ backupId, id, startedAt, finishedAt }) =>
+			backupId
+				? [[backupId, { id, at: finishedAt ?? startedAt }] as const]
+				: [],
 		),
 	);
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	buildSchedule,
+	defaultDrillCron,
 	isValidCron,
 	minIntervalMinutes,
 	missedRunAt,
@@ -83,5 +84,21 @@ describe("cron validation", () => {
 		expect(isValidCron("not cron")).toBe(false);
 		expect(minIntervalMinutes("*/5 * * * *")).toBe(5);
 		expect(minIntervalMinutes("0 3 * * 0")).toBe(7 * 24 * 60);
+	});
+});
+
+describe("defaultDrillCron", () => {
+	it("is a stable weekly preset at 04:00 or 05:00, spread by seed", () => {
+		const seeds = Array.from({ length: 200 }, (_, index) => `app-${index}`);
+		const crons = seeds.map(defaultDrillCron);
+		for (const cron of crons) {
+			expect(cron).toMatch(/^0 [45] \* \* [0-6]$/);
+			expect(isValidCron(cron)).toBe(true);
+			expect(parseSchedule(cron).preset).toBe("weekly");
+			// At most weekly: never below the drill minimum interval (1 day).
+			expect(minIntervalMinutes(cron)).toBeGreaterThanOrEqual(7 * 1440);
+		}
+		expect(defaultDrillCron("app-1")).toBe(defaultDrillCron("app-1"));
+		expect(new Set(crons).size).toBe(14);
 	});
 });

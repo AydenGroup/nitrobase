@@ -241,21 +241,62 @@ export function compareTables(
 // MySQL / MariaDB
 
 /**
- * Tables a dump creates (`USE`, `CREATE TABLE`) and those it inserts
- * rows into (`INSERT INTO`, once per table: extended inserts can be
- * megabytes per line, only the name is printed). Exact row counts are not
- * claimed: one INSERT holds many rows.
+ * Tables a dump creates (`USE`, `CREATE TABLE`) and the rows of every
+ * `INSERT INTO` line (mysqldump writes one statement per line: extended
+ * inserts of up to `net_buffer_length`, strings with `\n` escaped). Rows
+ * are counted without parsing values one by one:
+ *
+ * 1. the prefix must be exactly ``INSERT INTO `t` [(`c`,...)] VALUES ``;
+ * 2. every backslash escape pair (`\'`, `\\`, `\n`...) is removed, then
+ *    every `'...'` string (with `''` doubling it is two strings): what
+ *    is left holds no quote, so a `),(` inside a string cannot count;
+ * 3. the rest must then be exactly `(...),(...),...;` with no parenthesis
+ *    or quote inside a tuple (mysqldump writes literals only: numbers,
+ *    NULL, 0x.., strings): the rows are its `(`s.
+ *
+ * MariaDB 11 `mariadb-dump` writes the same statement over several lines:
+ * a bare ``INSERT INTO `t` VALUES`` and then one `(...),` per line, the
+ * last ending in `;`. Each of those lines gets the same steps 2 and 3.
+ *
+ * Any line that does not fit is printed as unparsed (`X`): that table
+ * falls back to "has rows" rather than a count that could be wrong. So is
+ * any other `INSERT`/`REPLACE` (`INSERT IGNORE`, `REPLACE INTO`): `X ?`
+ * when its table name cannot be read, and then no table of that database
+ * claims an exact count (`complete` is false).
+ * Prints `U <USE line>`, `T <CREATE line>`, `R <rows> <table>`, `X <table>`.
+ * No single quote in the program (it is inside `sh` quotes): `\047`.
  */
-export const MYSQL_EXPECTED_SCRIPT = `awk '
-/^USE ${BT}/ { db = $0; print "U " $0; next }
+export const MYSQL_EXPECTED_SCRIPT = String.raw`awk '
+BEGIN { sq = "\047"; str = sq "[^" sq "]*" sq; tuples = "^\\([^()\047]*\\)(,\\([^()\047]*\\))*" }
+pend != "" && /^\(/ {
+  rest = $0
+  gsub(/\\./, "", rest)
+  gsub(str, "", rest)
+  if (rest !~ (tuples "[,;]$")) { print "X " pend; pend = ""; next }
+  rows += gsub(/\(/, "", rest)
+  if (rest ~ /;$/) { print "R " rows " " pend; pend = "" }
+  next
+}
+pend != "" { print "X " pend; pend = "" }
+/^USE ${BT}/ { print "U " $0; next }
 /^CREATE TABLE / { print "T " $0; next }
 /^INSERT INTO ${BT}/ {
-  p = substr($0, 13, 400); e = index(p, "${BT} VALUES"); f = index(p, "${BT} (")
-  if (e == 0 || (f > 0 && f < e)) e = f
-  if (e == 0) next
-  k = db SUBSEP substr(p, 1, e)
-  if (!(k in seen)) { seen[k] = 1; print "I " substr(p, 1, e) }
-}' "$1"`;
+  if (!match($0, /^INSERT INTO ${BT}([^${BT}]|${BT}${BT})*${BT}/)) { print "X " substr($0, 13, 400); next }
+  name = substr($0, 13, RLENGTH - 12)
+  if (!match($0, /^INSERT INTO ${BT}([^${BT}]|${BT}${BT})*${BT}( \(${BT}([^${BT}]|${BT}${BT})*${BT}(, ?${BT}([^${BT}]|${BT}${BT})*${BT})*\))? VALUES( |$)/)) { print "X " name; next }
+  rest = substr($0, RLENGTH + 1)
+  if (rest == "") { pend = name; rows = 0; next }
+  gsub(/\\./, "", rest)
+  gsub(str, "", rest)
+  if (rest !~ (tuples ";$")) { print "X " name; next }
+  print "R " gsub(/\(/, "", rest) " " name
+  next
+}
+/^(INSERT|REPLACE)/ {
+  if (match($0, /INTO ${BT}([^${BT}]|${BT}${BT})*${BT}/)) print "X " substr($0, RSTART + 5, RLENGTH - 5)
+  else print "X ?"
+}
+END { if (pend != "") print "X " pend }' "$1"`;
 
 /** Not compared: the server's own schemas (MySQL 8 refuses to replace some). */
 const MYSQL_SYSTEM_SCHEMAS = new Set([
@@ -276,7 +317,10 @@ export function parseMysqlExpected(output: string): {
 	complete: boolean;
 } {
 	const byKey = new Map<string, ExpectedTable>();
-	const inserts = new Set<string>();
+	/** Rows inserted per table; null once a line could not be counted. */
+	const inserted = new Map<string, number | null>();
+	/** Databases holding rows of a table whose name could not be read. */
+	const unnamedRows = new Set<string>();
 	let db: string | null = null;
 	let complete = true;
 	for (const line of output.split("\n")) {
@@ -297,14 +341,42 @@ export function parseMysqlExpected(output: string): {
 			if (!byKey.has(key)) {
 				byKey.set(key, { db, schema: db ?? "", table: ident.name });
 			}
-		} else if (line.startsWith("I ")) {
-			const ident = readIdentifier(line.slice(2), "`");
-			if (ident) inserts.add(tableKey(db ?? "", "", ident.name));
+		} else if (line.startsWith("R ") || line.startsWith("X ")) {
+			const match = /^R (\d+) (.*)$/.exec(line);
+			const ident =
+				line === "X ?"
+					? null
+					: readIdentifier(match ? match[2] : line.slice(2), "`");
+			if (!ident) {
+				unnamedRows.add(db ?? "");
+				complete = false;
+				continue;
+			}
+			const key = tableKey(db ?? "", "", ident.name);
+			const before = inserted.has(key) ? inserted.get(key) : 0;
+			inserted.set(
+				key,
+				match && before !== null && before !== undefined
+					? before + Number(match[1])
+					: null,
+			);
 		}
 	}
 	const tables = [...byKey.entries()]
 		.filter(([, table]) => !MYSQL_SYSTEM_SCHEMAS.has(table.db ?? ""))
-		.map(([key, table]) => ({ ...table, hasRows: inserts.has(key) }));
+		.map(([key, table]) => {
+			const rows = inserted.has(key) ? inserted.get(key) : 0;
+			// A line that could not be counted: "has rows", not a guess.
+			if (rows === null || rows === undefined) {
+				return { ...table, hasRows: true };
+			}
+			// Rows of some table of this database were not read: no exact
+			// count (presence only).
+			if (unnamedRows.has(table.db ?? "")) {
+				return rows > 0 ? { ...table, hasRows: true } : table;
+			}
+			return { ...table, rows };
+		});
 	return { tables, complete };
 }
 

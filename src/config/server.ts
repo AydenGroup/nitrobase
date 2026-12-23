@@ -581,7 +581,7 @@ const ConfigSchema = z.object({
 	BACKUP_TOOLS_IMAGE: z
 		.string()
 		.regex(/^[a-z0-9][a-z0-9._/-]*:[\w.-]+$/)
-		.default("nitrobase-backup-tools:3"),
+		.default("nitrobase-backup-tools:4"),
 	/** Root of the `local` destination driver on the server. */
 	BACKUP_LOCAL_ROOT: z
 		.string()
@@ -770,6 +770,11 @@ const ConfigSchema = z.object({
 	/** "No successful backup in N days" check of enabled schedules. */
 	BACKUP_STALE_DAYS: int(2),
 	BACKUP_STALE_CRON: z.string().min(1).default("37 7 * * *"),
+	/**
+	 * "No passed restore drill in N days" alert of apps whose policy
+	 * schedules drills (checked with BACKUP_STALE_CRON).
+	 */
+	BACKUP_DRILL_STALE_DAYS: int(14),
 
 	// Audit log
 	AUDIT_RETENTION_DAYS: int(365),

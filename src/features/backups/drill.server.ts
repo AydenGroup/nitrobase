@@ -45,7 +45,7 @@ import {
 import type { ServerRow } from "#/features/servers/schema.ts";
 import { getExecutor } from "#/features/servers/servers.server.ts";
 import { requireInstanceId } from "#/features/settings/instance-identity.server.ts";
-import type { CodedValue } from "#/libs/coded.ts";
+import type { CodedValue, ErrorInfo } from "#/libs/coded.ts";
 import { clip } from "#/libs/format.ts";
 import { audit } from "#/server/services/audit.ts";
 import { toolsCommand } from "#/server/services/backup/archive.ts";
@@ -61,6 +61,10 @@ import {
 	restoredBytes,
 	targetStatsCommand,
 } from "#/server/services/backup/drill.ts";
+import {
+	parseSqliteFiles,
+	SQLITE_FILES_SCRIPT,
+} from "#/server/services/backup/inspect-nosql.ts";
 import {
 	errorColumns,
 	errorInfoOf,
@@ -159,6 +163,48 @@ export async function assertDrillable(
 	const server = await drillServer(actor, source, destination, serverId);
 	assertCanAccess(actor, server, "app.deploy", "SERVER_NOT_FOUND");
 	return { templateId, custom, server };
+}
+
+/**
+ * Whether `actor` could schedule drills of `app` (the policy form prefills
+ * a weekly drill only then): the checks a drill makes before anything
+ * exists, read-only. Refused: the coded reason (shown as a hint).
+ */
+export async function drillAvailability(
+	actor: Actor,
+	app: Pick<
+		AppRow,
+		"id" | "templateId" | "version" | "customSpecEncrypted" | "serverId"
+	>,
+): Promise<{ available: boolean; reason: ErrorInfo | null }> {
+	try {
+		await assertDrillable(
+			actor,
+			{ ...app, appId: app.id },
+			// Remote storage: the app's own server runs the drill either way.
+			{ type: "" },
+			undefined,
+		);
+		return { available: true, reason: null };
+	} catch (error) {
+		return { available: false, reason: errorInfoOf(error) };
+	}
+}
+
+/** Finished time of the newest passed drill of an app's backups. */
+export async function lastPassedDrillAt(appId: string): Promise<Date | null> {
+	const [row] = await db
+		.select({
+			startedAt: backupDrills.startedAt,
+			finishedAt: backupDrills.finishedAt,
+		})
+		.from(backupDrills)
+		.where(
+			and(eq(backupDrills.appId, appId), eq(backupDrills.status, "passed")),
+		)
+		.orderBy(desc(backupDrills.startedAt))
+		.limit(1);
+	return row ? (row.finishedAt ?? row.startedAt) : null;
 }
 
 /** Start a restore drill of one backup (refused like a restore as a new app). */
@@ -441,6 +487,26 @@ export async function runDrill(
 					);
 					if (check.status === "failed") failed += 1;
 					checks.push(check);
+					// SQLite files in it (e.g. PocketBase's pb_data): intact?
+					const sqlite = parseSqliteFiles(
+						await exec(
+							toolsCommand(
+								tools.image,
+								[{ source: target.target, target: "/dst", readOnly: true }],
+								SQLITE_FILES_SCRIPT,
+							),
+							"DRILL_STATS_FAILED",
+							redacting,
+						),
+						target.source,
+					);
+					if (sqlite?.length) {
+						checks.push(...sqlite);
+						redacting.event("drill.sqlite_checked", {
+							count: sqlite.length,
+							failed: sqlite.filter((item) => item.status === "failed").length,
+						});
+					}
 				}
 				for (const item of skipped) {
 					checks.push({
@@ -484,28 +550,48 @@ export async function runDrill(
 					});
 				}
 				// The dump's own facts (read-only, no network), then the
-				// restored catalog's; compared in TypeScript.
-				const expected = await exec(
-					toolsCommand(
-						tools.image,
-						[{ source: work, target: "/work", readOnly: true }],
-						strategy.inspect.expectedScript,
-						[`/work/x/${dumpMember}`],
-					),
-					"DRILL_INSPECT_FAILED",
-					redacting,
-				);
+				// restored catalog's; compared in TypeScript with the counts
+				// stored with the backup, if any (older backups: none).
+				const { expectedScript } = strategy.inspect;
+				const expected = expectedScript
+					? await exec(
+							toolsCommand(
+								tools.image,
+								[{ source: work, target: "/work", readOnly: true }],
+								expectedScript,
+								[`/work/x/${dumpMember}`],
+							),
+							"DRILL_INSPECT_FAILED",
+							redacting,
+						)
+					: "";
 				const actual = await exec(
 					strategy.inspect.actualCommand(container),
 					"DRILL_INSPECT_FAILED",
 					redacting,
 				);
-				const tables = strategy.inspect.compare(expected, actual);
+				const captured =
+					backup.members?.find((member) => member.kind === "db")?.counts ??
+					null;
+				const tables = strategy.inspect.compare(expected, actual, captured);
 				checks.push(...tables);
-				redacting.event("drill.tables_compared", {
-					count: tables.filter((check) => check.kind === "table").length,
-					failed: tables.filter((check) => check.status === "failed").length,
-				});
+				const items = tables.filter(
+					(check) => check.kind === "table" || check.kind === "collection",
+				).length;
+				const failedItems = tables.filter(
+					(check) => check.status === "failed",
+				).length;
+				if (items > 0) {
+					redacting.event("drill.tables_compared", {
+						count: items,
+						failed: failedItems,
+					});
+				} else {
+					redacting.event("drill.database_compared", {
+						count: tables.length,
+						failed: failedItems,
+					});
+				}
 			},
 		};
 		// The drill's cancel state stands: the deploy's own states describe

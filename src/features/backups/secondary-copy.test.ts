@@ -145,6 +145,8 @@ vi.mock("./destinations.server", () => ({
 	getDestinationRow: async () => ({}),
 	pickServer: async () => ({}),
 }));
+// Post-upload verification has its own tests (upload-verify.test.ts).
+vi.mock("./upload-verify.server", () => ({ verifyUpload: async () => null }));
 vi.mock("./rclone.server", () => ({
 	newWorkDir: (prefix: string) => `/staging/${prefix}`,
 	openRclone: async (

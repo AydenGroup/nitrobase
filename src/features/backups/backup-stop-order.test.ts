@@ -313,6 +313,8 @@ vi.mock("#/server/services/backup/archive.ts", async () => ({
 	sizesCommand: () => "NOOP",
 }));
 
+// Post-upload verification has its own tests (upload-verify.test.ts).
+vi.mock("./upload-verify.server", () => ({ verifyUpload: async () => null }));
 vi.mock("./rclone.server", () => ({
 	newWorkDir: () => "/work",
 	openRclone: async () => ({

@@ -368,6 +368,16 @@ export const jobLogEvents = {
 			id: "Compared {count, plural, one {# table} other {# tables}} with the dump ({failed} different)",
 		}),
 	),
+	"drill.database_compared": info<{ count: number; failed: number }>(
+		msg({
+			id: "Compared the restored database with the backup ({count, plural, one {# check} other {# checks}}, {failed} different)",
+		}),
+	),
+	"drill.sqlite_checked": info<{ count: number; failed: number }>(
+		msg({
+			id: "Checked the integrity of {count, plural, one {# SQLite database} other {# SQLite databases}} ({failed} damaged)",
+		}),
+	),
 	"drill.not_compared": warning<{ strategy: string }>(
 		msg({
 			id: "Warning: {strategy} databases are loaded but their contents are not compared",
@@ -882,11 +892,43 @@ export const jobLogEvents = {
 			id: "Compressing and encrypting with the instance backup key {keyId}...",
 		}),
 	),
+	"backup.counts_recorded": info<{ count: number; changed: number }>(
+		msg({
+			id: "Counted {count, plural, one {# collection} other {# collections}} around the dump for restore drills ({changed} changed while it ran)",
+		}),
+	),
+	"backup.counts_skipped": warning(
+		msg({
+			id: "Warning: the database could not be counted around the dump; restore drills of this backup will check presence only",
+		}),
+	),
 	"backup.uploading": info<{ size: CodedValue }>(
 		msg({ id: "Uploading {size}..." }),
 	),
 	"backup.stored": success<{ key: string; sha256: string }>(
 		msg({ id: "Backup stored as {key} (sha256 {sha256}…)" }),
+	),
+	"backup.upload_verified": success<{ destination: string; check: string }>(
+		msg({ id: "Upload checked on {destination} ({check} match)" }),
+	),
+	"backup.upload_unverified": warning<{ destination: string; detail: string }>(
+		msg({
+			id: "Warning: the upload to {destination} could not be checked (listing the object failed): {detail}",
+		}),
+	),
+	"backup.upload_mismatch": failure<{
+		destination: string;
+		expected: string;
+		actual: string;
+	}>(
+		msg({
+			id: "The object stored on {destination} does not match the archive: expected {expected}, found {actual}",
+		}),
+	),
+	"backup.upload_mismatch_kept": warning<{ key: string }>(
+		msg({
+			id: "The destination is append-only: the mismatching object {key} is kept (remove it from the bucket yourself)",
+		}),
 	),
 	"backup.retention_failed": warning<{ path: string; detail: string }>(
 		msg({ id: "Warning: could not delete {path}: {detail}" }),

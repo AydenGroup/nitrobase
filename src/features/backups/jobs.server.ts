@@ -16,6 +16,7 @@ import { audit } from "#/server/services/audit.ts";
 import { AppError } from "#/utils/error.ts";
 import { performAppBackup } from "./backups.server";
 import { getDestinationRow } from "./destinations.server";
+import { drillAvailability, lastPassedDrillAt } from "./drill.server";
 import type {
 	AppBackupSummary,
 	BackupRow,
@@ -138,6 +139,10 @@ export async function getAppBackupSummary(
 				}
 			: null,
 		schedule: policy ? { enabled: policy.enabled, cron: policy.cron } : null,
+		drill: {
+			...(await drillAvailability(actor, app)),
+			lastPassedAt: await lastPassedDrillAt(app.id),
+		},
 		stopsApp: stopsServices(manifest?.backup.stop ?? true),
 		estimatedSeconds: median ? Math.max(1, Math.round(median / 1000)) : null,
 	};

@@ -29,6 +29,13 @@
       "when": 1798043093053,
       "tag": "0003_backup_hardening_2",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798059092749,
+      "tag": "0004_backup_hardening_3",
+      "breakpoints": true
     }
   ]
 }

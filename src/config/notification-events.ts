@@ -198,6 +198,17 @@ export const notificationEvents: EventDefinition[] = [
 		defaultEnabled: true,
 	},
 	{
+		id: "backup.upload_unverified",
+		label: msg({ id: "Backup upload could not be checked" }),
+		category: "backups",
+		severity: "warning",
+		title: msg({ id: "Backup upload not checked: {target}" }),
+		body: msg({
+			id: "The backup of {target} was uploaded to {destination}, but reading the stored object back failed, so its size and hash were not checked: {warning}",
+		}),
+		defaultEnabled: true,
+	},
+	{
 		id: "backup.size_anomaly",
 		label: msg({ id: "Backup much smaller than usual" }),
 		category: "backups",
@@ -229,6 +240,17 @@ export const notificationEvents: EventDefinition[] = [
 			id: "The backup of {target} from {date} restored in a throwaway copy and matched the archive ({result}).",
 		}),
 		defaultEnabled: false,
+	},
+	{
+		id: "backup.drill_stale",
+		label: msg({ id: "No recent passed restore drill" }),
+		category: "backups",
+		severity: "warning",
+		title: msg({ id: "No recent restore drill: {target}" }),
+		body: msg({
+			id: "{target} schedules restore drills, but none passed in {days} days, so its backups are not proven to restore. Check the restore drills on its backups page.",
+		}),
+		defaultEnabled: true,
 	},
 	{
 		id: "backup.stale",

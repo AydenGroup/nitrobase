@@ -1,8 +1,8 @@
 import { useLingui } from "@lingui/react";
-import { Button, Grid, Select, Stack, Text } from "@mantine/core";
+import { Badge, Button, Grid, Select, Stack, Text } from "@mantine/core";
 import { modals } from "@mantine/modals";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { DatabaseBackup } from "lucide-react";
+import { DatabaseBackup, ShieldCheck } from "lucide-react";
 import { useState } from "react";
 import { AppJobDrawer } from "#/components/apps/AppJobDrawer";
 import { useAppJob } from "#/components/apps/useAppJob";
@@ -24,6 +24,7 @@ import {
 	destinationsQueryOptions,
 } from "#/features/backups/backups.query.ts";
 import { serversQueryOptions } from "#/features/servers/servers.query.ts";
+import { defaultDrillCron } from "#/libs/cron.ts";
 import { LocalizedLink } from "#/libs/i18n.ts";
 import { formatDate, formatDuration } from "#/libs/intl.ts";
 import { BackupsTable } from "./BackupsTable";
@@ -149,6 +150,10 @@ export const AppBackupsTab: React.FC<{ overview: AppOverview }> = ({
 					>
 						{destinations.data &&
 							policy.isFetched &&
+							// A new policy waits for the summary (its drill default
+							// is the initial state); a saved one never remounts, so
+							// a late summary cannot discard unsaved edits.
+							(policy.data || summary.isFetched) &&
 							can("backup.policy.manage") && (
 								<PolicyEditor
 									key={policy.data?.id ?? "new"}
@@ -163,6 +168,12 @@ export const AppBackupsTab: React.FC<{ overview: AppOverview }> = ({
 												}))
 											: undefined
 									}
+									drillDefaultCron={
+										summary.data?.drill.available
+											? defaultDrillCron(app.id)
+											: null
+									}
+									drillHint={summary.data?.drill.reason ?? null}
 									saving={save.isPending}
 									error={save.fieldError()}
 									onChange={save.clearFieldError}
@@ -239,6 +250,27 @@ export const AppBackupsTab: React.FC<{ overview: AppOverview }> = ({
 						: i18n._(
 								"Prove a backup restores: run a drill from a backup's menu, or schedule drills with the backup schedule.",
 							)
+				}
+				actions={
+					summary.data &&
+					(summary.data.drill.lastPassedAt ? (
+						<Badge
+							size="sm"
+							variant="light"
+							color="green"
+							leftSection={<ShieldCheck size={12} />}
+						>
+							{i18n._("Restore-tested {date}", {
+								date: formatDate(i18n.locale, summary.data.drill.lastPassedAt, {
+									dateStyle: "medium",
+								}),
+							})}
+						</Badge>
+					) : (
+						<Badge size="sm" variant="outline" color="gray">
+							{i18n._("No passed restore drill yet")}
+						</Badge>
+					))
 				}
 				flush
 			>
