@@ -549,7 +549,7 @@ export const apiRoutes: ApiRoute[] = [
 		path: "/apps/{appId}/backups",
 		permission: "backup.view",
 		summary:
-			"List the app's backups (newest first): id, status, kind, size, destination, timestamps. A secondary-destination copy has copyOf (the id of the backup it copies); expiredAt marks a backup past retention on an append-only destination (its archive may be gone); keptBecause lists the retention rules keeping it. Start one with backupApp",
+			"List the app's backups (newest first): id, status, kind, size, destination, timestamps. A secondary-destination copy has copyOf (the id of the backup it copies); expiredAt marks a backup past retention on an append-only destination (its archive may be gone); keptBecause lists the retention rules keeping it; drillPassed ({ id, at }) is the newest restore drill of it that passed (restore-tested), lastDrill the newest drill whatever its result; warnings holds coded warnings (smaller than usual, upload not checked). Start one with backupApp",
 		params: z.object({ appId: id }),
 		handler: async ({ actor, params }) => {
 			// Unknown or foreign apps are APP_NOT_FOUND; databases need their view.
