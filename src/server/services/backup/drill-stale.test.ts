@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { type DrillStalePolicy, isDrillStale } from "./drill-stale";
+import {
+	type DrillStalePolicy,
+	drillWindowStart,
+	isDrillStale,
+} from "./drill-stale";
 
 const now = new Date("2026-12-24T07:37:00Z");
 const daysAgo = (days: number) => new Date(now.getTime() - days * 86_400_000);
@@ -53,5 +57,59 @@ describe("isDrillStale", () => {
 				14,
 			),
 		).toBe(false);
+	});
+});
+
+describe("drillWindowStart", () => {
+	const saved = policy();
+
+	it("starts when drills get scheduled, keeps it while they stay on", () => {
+		expect(
+			drillWindowStart(null, { enabled: true, drillCron: "0 4 * * 3" }, now),
+		).toBe(now);
+		expect(
+			drillWindowStart(
+				policy({ drillCron: null, drillEnabledAt: null }),
+				{ enabled: true, drillCron: "0 4 * * 3" },
+				now,
+			),
+		).toBe(now);
+		expect(
+			drillWindowStart(saved, { enabled: true, drillCron: "0 5 * * 1" }, now),
+		).toEqual(saved.drillEnabledAt);
+		expect(
+			drillWindowStart(
+				policy({ drillEnabledAt: null }),
+				{ enabled: true, drillCron: "0 4 * * 3" },
+				now,
+			),
+		).toEqual(saved.createdAt);
+		expect(
+			drillWindowStart(saved, { enabled: true, drillCron: null }, now),
+		).toBeNull();
+	});
+
+	it("restarts when a paused policy is turned on again", () => {
+		const paused = policy({ enabled: false });
+		const start = drillWindowStart(
+			paused,
+			{ enabled: true, drillCron: "0 4 * * 3" },
+			now,
+		);
+		expect(start).toBe(now);
+		// So the next morning's check does not alert.
+		const tomorrow = new Date(now.getTime() + 86_400_000);
+		expect(
+			isDrillStale(
+				policy({ drillEnabledAt: start }),
+				daysAgo(40),
+				tomorrow,
+				14,
+			),
+		).toBe(false);
+		// Pausing keeps the start (nothing is judged while off).
+		expect(
+			drillWindowStart(saved, { enabled: false, drillCron: "0 4 * * 3" }, now),
+		).toEqual(saved.drillEnabledAt);
 	});
 });

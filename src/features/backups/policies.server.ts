@@ -27,6 +27,7 @@ import {
 	nextRunAt,
 } from "#/libs/cron.ts";
 import { audit } from "#/server/services/audit.ts";
+import { drillWindowStart } from "#/server/services/backup/drill-stale.ts";
 import { schedule, unschedule } from "#/server/services/scheduler.ts";
 import { AppError } from "#/utils/error.ts";
 import { getDestinationRow, pickServer } from "./destinations.server";
@@ -251,11 +252,11 @@ export async function saveAppPolicy(
 		drillCron,
 		drillServerId,
 		// The stale drill alert counts from when drills were turned on.
-		drillEnabledAt: drillCron
-			? existing?.drillCron
-				? (existing.drillEnabledAt ?? existing.createdAt)
-				: new Date()
-			: null,
+		drillEnabledAt: drillWindowStart(
+			existing ?? null,
+			{ enabled: input.enabled, drillCron },
+			new Date(),
+		),
 		updatedAt: new Date(),
 	};
 	const [policy] = existing
