@@ -1209,11 +1209,15 @@ export async function getBackupRow(
 	return backup;
 }
 
-/** Delete one backup: the archive at the destination, then the row. */
+/**
+ * Delete one backup: the archive at the destination, then the row. On an
+ * append-only destination only the row goes: Nitrobase never deletes
+ * there (the bucket's lifecycle rules do).
+ */
 export async function deleteBackup(actor: Actor, id: string): Promise<void> {
 	const row = await getBackupRow(actor, id);
 	const destination = await getDestinationRow(actor, row.destinationId);
-	if (row.path) {
+	if (row.path && !destination.appendOnly) {
 		const server = await pickServer(actor, row.serverId ?? undefined);
 		const executor = await getExecutor(server);
 		const session = await openRclone(
@@ -1247,6 +1251,7 @@ export async function deleteBackup(actor: Actor, id: string): Promise<void> {
 		action: "backup.delete",
 		targetType: "backup",
 		targetId: row.id,
+		...(destination.appendOnly && { meta: { archiveKept: true } }),
 	});
 }
 

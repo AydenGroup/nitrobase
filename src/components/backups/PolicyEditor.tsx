@@ -20,6 +20,11 @@ export interface PolicyValues {
 	cron: string;
 	keepLast: number | null;
 	keepDays: number | null;
+	keepDaily: number | null;
+	keepWeekly: number | null;
+	keepMonthly: number | null;
+	/** 3-2-1: copy each backup here too (null: no copy). */
+	secondaryDestinationId: string | null;
 	includeManual?: boolean;
 	enabled: boolean;
 	/** Restore drills (app policies): null turns them off. */
@@ -30,6 +35,8 @@ export interface PolicyValues {
 
 /** Sentinel of the drill server select: the app's own server. */
 const APP_SERVER = "app";
+/** Sentinel of the secondary destination select: no copy. */
+const NO_COPY = "none";
 
 /** Schedule + retention form shared by app policies and the self-backup. */
 export const PolicyEditor: React.FC<{
@@ -69,6 +76,18 @@ export const PolicyEditor: React.FC<{
 	const [keepDays, setKeepDays] = useState<number | null>(
 		policy?.keepDays ?? null,
 	);
+	const [keepDaily, setKeepDaily] = useState<number | null>(
+		policy?.keepDaily ?? null,
+	);
+	const [keepWeekly, setKeepWeekly] = useState<number | null>(
+		policy?.keepWeekly ?? null,
+	);
+	const [keepMonthly, setKeepMonthly] = useState<number | null>(
+		policy?.keepMonthly ?? null,
+	);
+	const [secondary, setSecondary] = useState(
+		policy?.secondaryDestinationId ?? NO_COPY,
+	);
 	const [enabled, setEnabled] = useState(policy?.enabled ?? true);
 	const [includeManual, setIncludeManual] = useState(
 		policy?.includeManual ?? false,
@@ -89,9 +108,15 @@ export const PolicyEditor: React.FC<{
 			onChange?.();
 			set(value);
 		};
-	const onServer = destinationCapabilities(
-		destinations.find((item) => item.id === destinationId)?.type ?? "",
-	).onServer;
+	const primary = destinations.find((item) => item.id === destinationId);
+	const onServer = destinationCapabilities(primary?.type ?? "").onServer;
+	// The primary itself is never a secondary.
+	const secondaryId =
+		secondary !== NO_COPY && secondary !== destinationId ? secondary : null;
+	const secondaryRow = destinations.find((item) => item.id === secondaryId);
+	const appendOnly = !!primary?.appendOnly || !!secondaryRow?.appendOnly;
+	const count = (set: (value: number | null) => void) => (value: unknown) =>
+		changed(set)(typeof value === "number" ? value : null);
 
 	return (
 		<Stack gap="sm">
@@ -113,6 +138,21 @@ export const PolicyEditor: React.FC<{
 					)}
 				</Text>
 			)}
+			<Select
+				label={i18n._("Secondary destination")}
+				description={i18n._(
+					"3-2-1: each successful backup is also copied here (the same encrypted archive). A failed copy does not fail the backup: it is recorded and notified. Restore from the copy if the primary is lost.",
+				)}
+				data={[
+					{ value: NO_COPY, label: i18n._("No copy") },
+					...destinations
+						.filter((item) => item.id !== destinationId)
+						.map((item) => ({ value: item.id, label: item.name })),
+				]}
+				value={secondaryId ?? NO_COPY}
+				onChange={(value) => value && changed(setSecondary)(value)}
+				allowDeselect={false}
+			/>
 			{children}
 			<ScheduleFields
 				label={i18n._("Schedule")}
@@ -125,9 +165,7 @@ export const PolicyEditor: React.FC<{
 					label={i18n._("Keep the last")}
 					description={i18n._("backups (empty: no count limit)")}
 					value={keepLast ?? ""}
-					onChange={(value) =>
-						changed(setKeepLast)(typeof value === "number" ? value : null)
-					}
+					onChange={count(setKeepLast)}
 					min={1}
 					max={BACKUP_POLICY.maxKeepLast}
 				/>
@@ -135,16 +173,40 @@ export const PolicyEditor: React.FC<{
 					label={i18n._("Keep for")}
 					description={i18n._("days (empty: no age limit)")}
 					value={keepDays ?? ""}
-					onChange={(value) =>
-						changed(setKeepDays)(typeof value === "number" ? value : null)
-					}
+					onChange={count(setKeepDays)}
 					min={1}
 					max={MAX_DAYS}
 				/>
 			</Group>
+			<Group grow align="flex-start">
+				<NumberInput
+					label={i18n._("Daily")}
+					description={i18n._("newest backup of each of the last N days")}
+					value={keepDaily ?? ""}
+					onChange={count(setKeepDaily)}
+					min={1}
+					max={BACKUP_POLICY.maxKeepLast}
+				/>
+				<NumberInput
+					label={i18n._("Weekly")}
+					description={i18n._("newest of each of the last N weeks")}
+					value={keepWeekly ?? ""}
+					onChange={count(setKeepWeekly)}
+					min={1}
+					max={BACKUP_POLICY.maxKeepLast}
+				/>
+				<NumberInput
+					label={i18n._("Monthly")}
+					description={i18n._("newest of each of the last N months")}
+					value={keepMonthly ?? ""}
+					onChange={count(setKeepMonthly)}
+					min={1}
+					max={BACKUP_POLICY.maxKeepLast}
+				/>
+			</Group>
 			<Text size="xs" c="dimmed">
 				{i18n._(
-					"A backup is kept when it matches either rule; the newest one is always kept. Without rules, nothing is deleted.",
+					"A backup is kept when any rule keeps it. Daily, weekly and monthly count only days, ISO weeks and months (UTC) that have a backup. The newest backup, the newest one that passed a restore drill and the newest verified one are always kept. Without rules, nothing is deleted. Copies on the secondary destination follow the same rules there.",
 				)}{" "}
 				{manualRetention && !includeManual
 					? i18n._(
@@ -152,6 +214,13 @@ export const PolicyEditor: React.FC<{
 						)
 					: null}
 			</Text>
+			{appendOnly && (
+				<Text size="xs" c="teal">
+					{i18n._(
+						"Append-only destination: backups past retention are only marked expired there, never deleted. Set up the bucket's lifecycle rules to prune them.",
+					)}
+				</Text>
+			)}
 			{manualRetention && (
 				<Switch
 					label={i18n._("Also apply retention to manual backups")}
@@ -233,6 +302,10 @@ export const PolicyEditor: React.FC<{
 							cron,
 							keepLast,
 							keepDays,
+							keepDaily,
+							keepWeekly,
+							keepMonthly,
+							secondaryDestinationId: secondaryId,
 							...(manualRetention && { includeManual }),
 							enabled,
 							...(drillServers && {

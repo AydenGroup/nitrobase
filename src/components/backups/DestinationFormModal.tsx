@@ -5,6 +5,7 @@ import {
 	Modal,
 	Select,
 	Stack,
+	Switch,
 	Text,
 	TextInput,
 } from "@mantine/core";
@@ -42,6 +43,9 @@ export const DestinationFormModal: React.FC<{
 	const [config, setConfig] = useState<Record<string, unknown>>(
 		destination?.config ?? {},
 	);
+	const [appendOnly, setAppendOnly] = useState(
+		destination?.appendOnly ?? false,
+	);
 	// Checked here first so problems show under their field.
 	const issues = useSchemaFormIssues();
 	const clearIssues = issues.clear;
@@ -50,6 +54,7 @@ export const DestinationFormModal: React.FC<{
 		setType(destination?.type ?? "s3");
 		setName(destination?.name ?? "");
 		setConfig(destination?.config ?? {});
+		setAppendOnly(destination?.appendOnly ?? false);
 		clearIssues();
 	}, [opened, destination, clearIssues]);
 	const driver = getDestinationDriver(type);
@@ -59,9 +64,11 @@ export const DestinationFormModal: React.FC<{
 		mutationFn: async () =>
 			destination
 				? await updateDestinationFn({
-						data: { id: destination.id, name, type, config },
+						data: { id: destination.id, name, type, config, appendOnly },
 					})
-				: await createDestinationFn({ data: { name, type, config } }),
+				: await createDestinationFn({
+						data: { name, type, config, appendOnly },
+					}),
 		success: i18n._("Destination saved"),
 		field: "config",
 		onSuccess: () => {
@@ -121,6 +128,14 @@ export const DestinationFormModal: React.FC<{
 					onChange={setField}
 					editing={!!destination}
 					errors={issues.issues}
+				/>
+				<Switch
+					label={i18n._("Append-only (never delete backups here)")}
+					description={i18n._(
+						"Ransomware resistance: retention never deletes archives on this destination; backups past retention are only marked expired. Prune them with the bucket's lifecycle rules (or Object Lock retention), and use a key without delete permission. Restores, verification and drills still need read access.",
+					)}
+					checked={appendOnly}
+					onChange={(event) => setAppendOnly(event.currentTarget.checked)}
 				/>
 				{save.fieldError() && (
 					<Text size="sm" c="red">

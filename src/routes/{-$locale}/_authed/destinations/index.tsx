@@ -9,6 +9,7 @@ import {
 	Select,
 	Stack,
 	Text,
+	Tooltip,
 } from "@mantine/core";
 import { modals } from "@mantine/modals";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -19,10 +20,14 @@ import {
 	HardDrive,
 	MoreHorizontal,
 	Plus,
+	TriangleAlert,
 } from "lucide-react";
 import { useState } from "react";
 import { DestinationFormModal } from "#/components/backups/DestinationFormModal";
-import { DestinationTestDetails } from "#/components/backups/DestinationTestDetails";
+import {
+	DestinationTestDetails,
+	deleteProbeVerdict,
+} from "#/components/backups/DestinationTestDetails";
 import { useCan } from "#/components/teams/useCan";
 import { DataTable } from "#/components/ui/DataTable";
 import { EmptyState } from "#/components/ui/EmptyState";
@@ -81,7 +86,11 @@ function Destinations() {
 			}),
 		}),
 		success: ({ result }) =>
-			result.ok ? i18n._("Destination works (write, read, delete)") : null,
+			!result.ok
+				? null
+				: result.canDelete === false
+					? i18n._("Destination works (write, read); the key cannot delete")
+					: i18n._("Destination works (write, read, delete)"),
 		onSuccess: ({ id, result }) =>
 			setResults((prev) => ({ ...prev, [id]: result })),
 	});
@@ -192,6 +201,19 @@ function Destinations() {
 												{i18n._("not off-site")}
 											</Badge>
 										)}
+										{row.appendOnly && (
+											<Tooltip
+												multiline
+												w={320}
+												label={i18n._(
+													"Append-only: Nitrobase never deletes backups here. Old ones are pruned by the bucket's lifecycle rules.",
+												)}
+											>
+												<Badge variant="outline" color="teal" size="sm">
+													{i18n._("append-only")}
+												</Badge>
+											</Tooltip>
+										)}
 									</Group>
 								);
 							},
@@ -210,9 +232,18 @@ function Destinations() {
 								const result = results[row.id] ?? row.lastTest;
 								if (!result) return "—";
 								const when = formatDate(i18n.locale, result.at);
+								const verdict = deleteProbeVerdict(result, row.appendOnly);
+								const warn =
+									verdict === "append_only_can_delete" ||
+									verdict === "cannot_delete";
 								return (
 									<Group gap={4} wrap="nowrap">
-										{result.ok ? (
+										{result.ok && warn ? (
+											<TriangleAlert
+												size={16}
+												color="var(--mantine-color-yellow-6)"
+											/>
+										) : result.ok ? (
 											<CheckCircle2
 												size={16}
 												color="var(--mantine-color-green-6)"
@@ -226,16 +257,24 @@ function Destinations() {
 											lineClamp={2}
 											title={when}
 										>
-											{result.ok
-												? i18n._("OK from {server}", {
+											{verdict === "append_only_can_delete"
+												? i18n._("OK from {server}; the key can delete", {
 														server: result.serverName,
 													})
-												: i18n._(
-														rcloneErrorLabels[result.kind ?? "unknown"] ??
-															rcloneErrorLabels.unknown,
-													)}
+												: verdict === "cannot_delete"
+													? i18n._("OK from {server}; the key cannot delete", {
+															server: result.serverName,
+														})
+													: result.ok
+														? i18n._("OK from {server}", {
+																server: result.serverName,
+															})
+														: i18n._(
+																rcloneErrorLabels[result.kind ?? "unknown"] ??
+																	rcloneErrorLabels.unknown,
+															)}
 										</Text>
-										{!result.ok && result.detail && (
+										{((!result.ok && result.detail) || verdict) && (
 											<Anchor
 												size="xs"
 												component="button"
@@ -244,7 +283,10 @@ function Destinations() {
 														title: i18n._("Test details"),
 														size: "lg",
 														children: (
-															<DestinationTestDetails result={result} />
+															<DestinationTestDetails
+																result={result}
+																appendOnly={row.appendOnly}
+															/>
 														),
 													})
 												}
