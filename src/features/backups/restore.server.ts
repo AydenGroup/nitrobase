@@ -81,6 +81,10 @@ import {
 	restoreTargets,
 	verifyManifest,
 } from "#/server/services/backup/archive.ts";
+import {
+	archiveFileName,
+	keyInput,
+} from "#/server/services/backup/encryption.ts";
 import { rcloneFailure } from "#/server/services/backup/rclone.ts";
 import type { DatabaseStrategy } from "#/server/services/backup/strategy.ts";
 import {
@@ -98,6 +102,7 @@ import {
 import { belowMinVersion } from "#/server/services/templates/versions.ts";
 import { decrypt } from "#/utils/crypto.ts";
 import { AppError, coded, commandError } from "#/utils/error.ts";
+import { backupKeyFor } from "./backup-key.server";
 import {
 	composeVolumeNames,
 	type EnvPayload,
@@ -162,17 +167,29 @@ export async function fetchArchive(
 ): Promise<Fetched> {
 	const config = getConfig();
 	const work = session.workDir;
-	const exec = (command: string, failure: CommandFailure) =>
+	const exec = (command: string, failure: CommandFailure, input?: string) =>
 		run(executor, ctx, command, failure, {
 			quiet: true,
 			timeoutMs: config.BACKUP_JOB_TIMEOUT_MS,
+			input,
 		});
 	if (!backup.path || !backup.checksum) {
 		throw new TemplateError("BACKUP_NO_ARCHIVE");
 	}
+	// Before the download: an archive this instance cannot decrypt (unknown
+	// scheme or key) fails with a clear error, and is never marked corrupt.
+	const cipher = backup.encryption
+		? await backupKeyFor({
+				encryption: backup.encryption,
+				keyId: backup.keyId,
+			})
+		: null;
+	const encryption = cipher?.scheme ?? null;
+	const input = cipher ? keyInput(cipher.key) : undefined;
+	const archiveFile = archiveFileName(encryption);
 	ctx.event("restore.downloading", { path: backup.path });
 	const download = await session.run(
-		["copyto", session.remotePath(backup.path), "/work/archive.tar.zst"],
+		["copyto", session.remotePath(backup.path), `/work/${archiveFile}`],
 		{ signal: ctx.signal },
 	);
 	if (download.exitCode !== 0) {
@@ -180,7 +197,7 @@ export async function fetchArchive(
 	}
 	const digest = parseFileDigest(
 		await exec(
-			fileDigestCommand(`${work}/archive.tar.zst`),
+			fileDigestCommand(`${work}/${archiveFile}`),
 			"ARCHIVE_READ_FAILED",
 		),
 	);
@@ -190,13 +207,23 @@ export async function fetchArchive(
 	ctx.event("restore.checksum_ok");
 	const tools = toolsImage();
 	await exec(ensureToolsImageCommand(tools), "BACKUP_TOOLS_FAILED");
+	if (cipher && backup.keyId) {
+		ctx.event("restore.decrypting", { keyId: backup.keyId });
+	}
+	// The checksum matched, so a decryption failure means the wrong key
+	// (an archive with no key id): not a corrupt archive.
 	const listing = parseTarListing(
-		await exec(listArchiveCommand(tools.image, work), "ARCHIVE_LIST_FAILED"),
+		await exec(
+			listArchiveCommand(tools.image, work, encryption),
+			cipher ? "ARCHIVE_DECRYPT_FAILED" : "ARCHIVE_LIST_FAILED",
+			input,
+		),
 	);
 	integrity(() => assertSafeListing(listing));
 	await exec(
-		extractArchiveCommand(tools.image, work),
+		extractArchiveCommand(tools.image, work, encryption),
 		"ARCHIVE_EXTRACT_FAILED",
+		input,
 	);
 	const checksums = parseChecksums(
 		await exec(checksumsCommand(`${work}/x`), "ARCHIVE_CHECKSUM_FAILED"),
