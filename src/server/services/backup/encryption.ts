@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { internalError } from "#/utils/error.ts";
 
 /**
  * App backup archive encryption (pure). The packed archive
@@ -127,7 +128,7 @@ export function decryptStage(id: ArchiveEncryptionId, inFile: string): string {
 
 /** What the tools container reads on stdin (`keyFromStdinPrelude`). */
 export function keyInput(key: string): string {
-	if (!isBackupKey(key)) throw new Error("invalid backup key");
+	if (!isBackupKey(key)) throw internalError("invalid backup key");
 	return `${key}\n`;
 }
 
