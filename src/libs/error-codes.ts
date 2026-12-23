@@ -2497,7 +2497,7 @@ export const errorCodes = {
 		id: "A backup key is 64 hexadecimal characters (as shown in the recovery kit).",
 	}),
 	BACKUP_KEY_CURRENT_MISSING: msg({
-		id: "The current backup key {keyId} is missing from the keyring (the panel database was edited or only partly restored). Nothing was stopped. Import that key from its recovery kit (Backups → Backup encryption), then back up again. If that key is lost for good, delete the setting backup.archiveKeys.current and a new key will be created.",
+		id: "The current backup key {keyId} is missing from the keyring (the panel database was edited or only partly restored), so app backups are refused before anything stops. Import that key from its recovery kit (Backups → Backup encryption). If that key is lost for good, delete the setting backup.archiveKeys.current and a new key will be created.",
 	}),
 	BACKUP_KEY_UNAVAILABLE: msg({
 		id: "Could not read the instance backup key from the panel database. Nothing was stopped; try again (the panel log has the details).",
