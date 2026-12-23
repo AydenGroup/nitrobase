@@ -171,7 +171,8 @@ afterAll(async () => {
 
 describe("secondary copies, append-only destinations, retention", () => {
 	it("probes delete, copies, keeps drilled copies and deletes nothing append-only", async () => {
-		const { createDestination, testDestination } = await import(
+		const { createDestination, testDestination, updateDestination } =
+			await import(
 			"#/features/backups/destinations.server.ts"
 		);
 		const { createDatabase } = await import(
@@ -223,6 +224,12 @@ describe("secondary copies, append-only destinations, retention", () => {
 			config: s3("secondary", WRITER, WRITER_SECRET),
 			appendOnly: true,
 		});
+		// The primary's bucket again, as another destination row.
+		const primaryAgain = await createDestination(ctx.actor, {
+			name: "Smoke primary again",
+			type: "s3",
+			config: s3("primary", ROOT_USER, ROOT_PASSWORD),
+		});
 		const broken = await createDestination(ctx.actor, {
 			name: "Smoke broken",
 			type: "s3",
@@ -272,18 +279,23 @@ describe("secondary copies, append-only destinations, retention", () => {
 		log(`database ${row.folder} seeded`);
 
 		// 4. Policy: primary + append-only secondary, keep the last 1,
-		// manual backups included.
-		const policy = await saveAppPolicy(ctx.actor, {
-			appId: row.id,
-			destinationId: primary.id,
-			secondaryDestinationId: secondary.id,
-			cron: "0 3 * * *",
-			keepLast: 1,
-			keepDays: null,
-			includeManual: true,
-			enabled: false,
-		});
+		// manual backups included. Paused first: no copy.
+		const savePolicy = (secondaryDestinationId: string, enabled: boolean) =>
+			saveAppPolicy(ctx.actor, {
+				appId: row.id,
+				destinationId: primary.id,
+				secondaryDestinationId,
+				cron: "0 3 * * *",
+				keepLast: 1,
+				keepDays: null,
+				includeManual: true,
+				enabled,
+			});
+		const policy = await savePolicy(secondary.id, false);
 		expect(policy.secondaryDestinationId).toBe(secondary.id);
+		await expect(savePolicy(primaryAgain.id, true)).rejects.toMatchObject({
+			code: "BACKUP_SECONDARY_SAME_REMOTE",
+		});
 		await expect(
 			saveAppPolicy(ctx.actor, {
 				appId: row.id,
@@ -296,10 +308,10 @@ describe("secondary copies, append-only destinations, retention", () => {
 			}),
 		).rejects.toMatchObject({ code: "BACKUP_SECONDARY_SAME" });
 
-		const backupOnce = async () => {
+		const backupOnce = async (destinationId = primary.id) => {
 			const job = await startAppBackup(ctx.actor, {
 				appId: row.id,
-				destinationId: primary.id,
+				destinationId,
 			});
 			await waitJob(job.deploymentId);
 			const rows = await db
@@ -309,6 +321,11 @@ describe("secondary copies, append-only destinations, retention", () => {
 				.orderBy(asc(backups.copyOf));
 			return { job, rows, log: await jobLog(job.deploymentId) };
 		};
+
+		const paused = await backupOnce();
+		expect(paused.rows.map((item) => item.copyOf)).toEqual([null]);
+		log("paused schedule: backup not copied");
+		await savePolicy(secondary.id, true);
 
 		// 5. Backup 1: stored on the primary, copied to the secondary.
 		const first = await backupOnce();
@@ -321,18 +338,28 @@ describe("secondary copies, append-only destinations, retention", () => {
 			status: "success",
 			copyOf: p1.id,
 			destinationId: secondary.id,
-			path: p1.path,
 			checksum: p1.checksum,
 			encryption: p1.encryption,
 			keyId: p1.keyId,
 			sizeBytes: p1.sizeBytes,
 		});
 		expect(c1.members).toEqual(p1.members);
+		// Its own object key, never the primary's.
+		expect(c1.path).toBe(
+			(p1.path as string).replace(".tar.zst.enc", `-copy-${c1.id.slice(0, 8)}.tar.zst.enc`),
+		);
 		const digest = (bucket: string, path: string) =>
 			mc(`mc cat m/${bucket}/${path} | sha256sum`).split(" ")[0];
 		expect(digest("primary", p1.path as string)).toBe(p1.checksum);
 		expect(digest("secondary", c1.path as string)).toBe(p1.checksum);
 		expect(first.log).toContain("Copy stored on Smoke secondary");
+
+		// An unrelated manual backup stored on the secondary directly: the
+		// secondary's retention must never touch it.
+		const direct = await backupOnce(secondary.id);
+		const m1 = direct.rows[0];
+		expect(direct.rows).toHaveLength(1);
+		expect(m1).toMatchObject({ status: "success", copyOf: null });
 
 		// 6. A restore drill of the copy row.
 		const drill = await startBackupDrill(ctx.actor, { backupId: c1.id });
@@ -365,7 +392,7 @@ describe("secondary copies, append-only destinations, retention", () => {
 		// Secondary (append-only): nothing deleted remotely; c2 expired,
 		// c1 kept (its drill passed), c3 kept (newest).
 		expect(objects("secondary")).toEqual(
-			[probeLeft, c1.path, c2.path, c3.path].sort(),
+			[probeLeft, m1.path, c1.path, c2.path, c3.path].sort(),
 		);
 		const secondaryRows = await db
 			.select({ id: backups.id, expiredAt: backups.expiredAt })
@@ -404,17 +431,29 @@ describe("secondary copies, append-only destinations, retention", () => {
 		log(`clone ${cloneRow.folder} restored from copy ${c1.id}: ${cloneCount} rows`);
 		expect(cloneCount).toBe("4321");
 
-		// 9. A failed copy (wrong secret): the backup stays successful.
-		await saveAppPolicy(ctx.actor, {
-			appId: row.id,
-			destinationId: primary.id,
-			secondaryDestinationId: broken.id,
-			cron: "0 3 * * *",
-			keepLast: 1,
-			keepDays: null,
-			includeManual: true,
-			enabled: false,
+		// 8b. Append-only off: the expired copy is judged again. The
+		// write-only key cannot delete: warnings, rows kept, m1 untouched.
+		await updateDestination(ctx.actor, {
+			id: secondary.id,
+			name: "Smoke secondary",
+			type: "s3",
+			config: s3("secondary", WRITER, WRITER_SECRET),
+			appendOnly: false,
 		});
+		const [c2After] = await db
+			.select({ expiredAt: backups.expiredAt })
+			.from(backups)
+			.where(eq(backups.id, c2.id));
+		expect(c2After.expiredAt).toBeNull();
+		const again = await backupOnce();
+		log(`append-only off, next backup:\n${again.log}`);
+		expect(again.log).toContain(`could not delete ${c2.path}`);
+		expect(again.log).toContain(`could not delete ${c3.path}`);
+		expect(again.log).not.toContain(`could not delete ${m1.path}`);
+		expect(again.log).not.toContain(`could not delete ${c1.path}`);
+
+		// 9. A failed copy (wrong secret): the backup stays successful.
+		await savePolicy(broken.id, true);
 		const fourth = await backupOnce();
 		const p4 = fourth.rows.find((item) => !item.copyOf);
 		const c4 = fourth.rows.find((item) => item.copyOf);
