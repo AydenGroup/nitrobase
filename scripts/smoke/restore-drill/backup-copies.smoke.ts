@@ -203,11 +203,11 @@ describe("secondary copies, append-only destinations, retention", () => {
 
 		// 1. Destinations: primary (root key, can delete), secondary
 		// (append-only, write-only key), broken (wrong secret).
-		const s3 = (bucket: string, key: string, secret: string) => ({
+		const s3 = (bucket: string, key: string, secret: string, prefix = "") => ({
 			endpoint: ENDPOINT,
 			region: "us-east-1",
 			bucket,
-			prefix: "",
+			prefix,
 			accessKeyId: key,
 			secretAccessKey: secret,
 			pathStyle: true,
@@ -296,6 +296,16 @@ describe("secondary copies, append-only destinations, retention", () => {
 		await expect(savePolicy(primaryAgain.id, true)).rejects.toMatchObject({
 			code: "BACKUP_SECONDARY_SAME_REMOTE",
 		});
+		// Editing the secondary into a folder of the primary's bucket is
+		// refused too (nested prefix, checked for every policy using it).
+		await expect(
+			updateDestination(ctx.actor, {
+				id: secondary.id,
+				name: "Smoke secondary",
+				type: "s3",
+				config: s3("primary", WRITER, WRITER_SECRET, "nested/copies"),
+			}),
+		).rejects.toMatchObject({ code: "BACKUP_SECONDARY_SAME_REMOTE" });
 		await expect(
 			saveAppPolicy(ctx.actor, {
 				appId: row.id,
