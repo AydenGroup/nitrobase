@@ -149,9 +149,13 @@ export const BackupsTable: React.FC<{
 											.map((reason) => i18n._(retentionReasonLabels[reason]))
 											.join(", "),
 									})
-								: i18n._(
-										"Past retention: removed at the next backup of this schedule.",
-									)
+								: row.destinationAppendOnly
+									? i18n._(
+											"Past retention: marked expired at the next backup of this schedule, and kept on the append-only destination.",
+										)
+									: i18n._(
+											"Past retention: removed at the next backup of this schedule.",
+										)
 						}
 					>
 						{date}

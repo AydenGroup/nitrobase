@@ -37,7 +37,7 @@ export const DeleteProbeNote: React.FC<{
 				title={i18n._("These credentials can delete backups")}
 			>
 				{i18n._(
-					"This destination is append-only, but its key can delete objects: whoever gets the key (or this server) can delete the backups. Use a write-only key (no delete permission), or turn on Object Lock (S3, B2) so stored versions cannot be removed before their retention date. On a versioned bucket a delete only hides the object; the probe cannot tell.",
+					"This destination is append-only, but its key can delete objects: whoever gets the key (or this server) can delete the backups. Use a write-only key (no delete permission), or turn on Object Lock (S3, B2) so stored versions cannot be removed before their retention date. On a versioned or Object Lock bucket, a delete that succeeds may only have added a delete marker: the probe cannot tell.",
 				)}
 			</Alert>
 		);

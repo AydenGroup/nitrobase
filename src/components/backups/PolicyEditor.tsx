@@ -88,6 +88,7 @@ export const PolicyEditor: React.FC<{
 	const [secondary, setSecondary] = useState(
 		policy?.secondaryDestinationId ?? NO_COPY,
 	);
+	const [secondaryCleared, setSecondaryCleared] = useState(false);
 	const [enabled, setEnabled] = useState(policy?.enabled ?? true);
 	const [includeManual, setIncludeManual] = useState(
 		policy?.includeManual ?? false,
@@ -127,7 +128,17 @@ export const PolicyEditor: React.FC<{
 					label: item.name,
 				}))}
 				value={destinationId}
-				onChange={changed(setDestinationId)}
+				onChange={changed((value: string | null) => {
+					// The primary cannot be its own copy: the secondary is
+					// cleared, and the form says so.
+					if (value && value === secondary) {
+						setSecondary(NO_COPY);
+						setSecondaryCleared(true);
+					} else {
+						setSecondaryCleared(false);
+					}
+					setDestinationId(value);
+				})}
 				allowDeselect={false}
 				placeholder={i18n._("Add a destination first")}
 			/>
@@ -150,9 +161,20 @@ export const PolicyEditor: React.FC<{
 						.map((item) => ({ value: item.id, label: item.name })),
 				]}
 				value={secondaryId ?? NO_COPY}
-				onChange={(value) => value && changed(setSecondary)(value)}
+				onChange={(value) => {
+					if (!value) return;
+					setSecondaryCleared(false);
+					changed(setSecondary)(value);
+				}}
 				allowDeselect={false}
 			/>
+			{secondaryCleared && (
+				<Text size="xs" c="yellow">
+					{i18n._(
+						"The secondary destination was cleared: it is now the primary one. Choose another secondary to keep a second copy.",
+					)}
+				</Text>
+			)}
 			{children}
 			<ScheduleFields
 				label={i18n._("Schedule")}
