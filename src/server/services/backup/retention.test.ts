@@ -4,6 +4,7 @@ import {
 	hasRetentionRule,
 	isoWeekBucket,
 	monthBucket,
+	ownedBy,
 	type RetentionCandidate,
 	type RetentionRule,
 	retentionByPolicy,
@@ -340,5 +341,66 @@ describe("retentionByPolicy", () => {
 		expect(
 			retentionByPolicy(rows, [{ ...policy, keepLast: null }], now).size,
 		).toBe(0);
+	});
+});
+
+describe("ownedBy", () => {
+	const policy = {
+		id: "policy-1",
+		appId: "app-1",
+		destinationId: "primary",
+		secondaryDestinationId: "secondary",
+		includeManual: true,
+		keepLast: 1,
+		keepDays: null,
+	};
+	const row = (
+		id: string,
+		destinationId: string,
+		extra: Record<string, unknown> = {},
+	) => ({
+		...backup(id, 0),
+		appId: "app-1",
+		policyId: "policy-1",
+		destinationId,
+		trigger: "schedule",
+		copyOf: null as string | null,
+		expiredAt: null as Date | null,
+		...extra,
+	});
+	const rows = [
+		row("p", "primary"),
+		row("p-manual", "primary", { policyId: null, trigger: "manual" }),
+		row("p-other-app", "primary", {
+			appId: "app-2",
+			policyId: null,
+			trigger: "manual",
+		}),
+		row("c-on-primary", "primary", { copyOf: "x" }),
+		row("c", "secondary", { copyOf: "p" }),
+		row("c-manual", "secondary", {
+			copyOf: "p-manual",
+			policyId: null,
+			trigger: "manual",
+		}),
+		row("s-manual", "secondary", { policyId: null, trigger: "manual" }),
+		row("c-other-policy", "secondary", { copyOf: "y", policyId: "policy-2" }),
+		row("c-expired", "secondary", { copyOf: "z", expiredAt: new Date(now) }),
+		row("elsewhere", "third"),
+	];
+
+	it("primary: the policy's backups and the app's manual ones, never copies", () => {
+		expect(ids(ownedBy(policy, "primary", rows))).toEqual(["p", "p-manual"]);
+	});
+	it("secondary: only this policy's copies, never other backups stored there", () => {
+		expect(ids(ownedBy(policy, "secondary", rows))).toEqual(["c", "c-manual"]);
+	});
+	it("without includeManual, manual backups and their copies are not judged", () => {
+		const scheduledOnly = { ...policy, includeManual: false };
+		expect(ids(ownedBy(scheduledOnly, "primary", rows))).toEqual(["p"]);
+		expect(ids(ownedBy(scheduledOnly, "secondary", rows))).toEqual(["c"]);
+	});
+	it("another destination: nothing", () => {
+		expect(ownedBy(policy, "third", rows)).toEqual([]);
 	});
 });

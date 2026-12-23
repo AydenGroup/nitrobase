@@ -30,7 +30,11 @@ export interface RetentionCandidate {
 	status: string;
 	/** Last successful archive verification (null: never verified). */
 	verifiedAt?: Date | null;
-	/** A restore drill of this backup passed. */
+	/**
+	 * A restore drill of this backup passed. Only `passed`: a drill that
+	 * ended `warning` (restored, but with SQL errors) does not prove a clean
+	 * restore, so it never protects a backup from retention.
+	 */
 	drillPassed?: boolean;
 }
 
@@ -169,16 +173,18 @@ export function selectExpired<T extends RetentionCandidate>(
 		.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
 }
 
-/** What `retentionByPolicy` needs of a backup row. */
+/** What `ownedBy` / `retentionByPolicy` need of a backup row. */
 export interface OwnedCandidate extends RetentionCandidate {
 	appId: string | null;
 	policyId: string | null;
 	destinationId: string;
 	trigger: string;
+	/** A secondary-destination copy (id of the backup it copies). */
+	copyOf?: string | null;
 	expiredAt?: Date | null;
 }
 
-/** What `retentionByPolicy` needs of a policy. */
+/** What `ownedBy` / `retentionByPolicy` need of a policy. */
 export interface RetentionPolicy extends RetentionRule {
 	id: string;
 	appId: string | null;
@@ -187,16 +193,35 @@ export interface RetentionPolicy extends RetentionRule {
 	includeManual: boolean;
 }
 
-/** The backups a policy's retention judges on `destinationId` (as `applyRetention`). */
+/**
+ * The backups a policy's retention judges on `destinationId` (what
+ * `applyRetention` prunes, and "kept because"):
+ *
+ * - on its primary destination: the policy's own backups (plus the app's
+ *   manual ones with `includeManual`), never secondary copies;
+ * - on its secondary destination: only copies (`copyOf` set) of those,
+ *   never other backups that happen to live there;
+ * - on any other destination: nothing.
+ *
+ * Rows already marked expired (append-only destinations) are left out.
+ */
 export function ownedBy<T extends OwnedCandidate>(
 	policy: RetentionPolicy,
 	destinationId: string,
 	backups: T[],
 ): T[] {
+	const role =
+		destinationId === policy.destinationId
+			? "primary"
+			: destinationId === policy.secondaryDestinationId
+				? "secondary"
+				: null;
+	if (!role) return [];
 	return backups.filter(
 		(backup) =>
 			backup.destinationId === destinationId &&
 			!backup.expiredAt &&
+			(role === "secondary" ? !!backup.copyOf : !backup.copyOf) &&
 			(backup.policyId === policy.id ||
 				(policy.includeManual &&
 					policy.appId !== null &&
