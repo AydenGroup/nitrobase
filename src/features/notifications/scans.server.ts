@@ -198,10 +198,13 @@ async function pruneAudit(now = new Date()): Promise<void> {
 export function registerPlatformSchedules(): void {
 	const config = getConfig();
 	schedule("notify:cert-scan", config.CERT_SCAN_CRON, () => runCertScan());
-	schedule("notify:backup-stale", config.BACKUP_STALE_CRON, async () => {
-		await runBackupStaleCheck();
-		await runDrillStaleCheck();
-	});
+	// Same cron, separate jobs: one failing never skips the other.
+	schedule("notify:backup-stale", config.BACKUP_STALE_CRON, () =>
+		runBackupStaleCheck(),
+	);
+	schedule("notify:drill-stale", config.BACKUP_STALE_CRON, () =>
+		runDrillStaleCheck(),
+	);
 	schedule("platform:rate-limits", config.RATE_LIMIT_PRUNE_CRON, async () => {
 		await pruneRateLimits(
 			Math.max(config.LOGIN_RATE_WINDOW_MS, config.TWO_FACTOR_RATE_WINDOW_MS),
