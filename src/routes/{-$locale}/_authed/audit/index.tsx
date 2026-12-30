@@ -647,7 +647,7 @@ function AuditEventDrawer({
 									<Text size="xs" c="dimmed" fw={600} tt="uppercase">
 										{i18n._("Details")}
 									</Text>
-									<CopyIconButton value={prettyMeta} label={i18n._("JSON")} />
+									<CopyIconButton value={prettyMeta} />
 								</Group>
 								<Paper withBorder p="sm" radius="sm">
 									<Stack gap="xs">
