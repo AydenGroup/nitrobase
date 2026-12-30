@@ -702,7 +702,18 @@ export function assertSafeCompose(
 					}
 				}
 			}
-			if (kind === "networks") declaredNetworks.add(key);
+			if (kind === "networks") {
+				if (entry.driver !== undefined) {
+					scalar(mode, null, `networks.${key}.driver`, entry.driver);
+					if (typeof entry.driver !== "string" || entry.driver !== "bridge") {
+						fail("COMPOSE_NOT_ALLOWED", {
+							service: `networks.${key}`,
+							setting: `driver: ${String(entry.driver)}`,
+						});
+					}
+				}
+				declaredNetworks.add(key);
+			}
 			if (kind === "secrets") declaredSecrets.add(key);
 		}
 	};

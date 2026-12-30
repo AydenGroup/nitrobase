@@ -218,6 +218,23 @@ describe("assertSafeCompose (resolved `docker compose config` output)", () => {
 			},
 			/build\.secrets\.source: missing_secret/,
 		],
+		[
+			"macvlan network driver",
+			(c: any) => {
+				c.networks.lan = {
+					driver: "macvlan",
+					driver_opts: { parent: "eth0" },
+				};
+			},
+			/driver: macvlan/,
+		],
+		[
+			"ipvlan network driver",
+			(c: any) => {
+				c.networks.lan = { driver: "ipvlan" };
+			},
+			/driver: ipvlan/,
+		],
 	])("rejects %s", (_label, mutate, error) => {
 		const compose = fixture("supabase");
 		mutate(compose);
@@ -226,7 +243,7 @@ describe("assertSafeCompose (resolved `docker compose config` output)", () => {
 		).toThrow(error);
 	});
 
-	it("accepts build secrets inside the app folder", () => {
+	it("accepts build secrets inside the app folder and bridge network driver", () => {
 		const compose = fixture("supabase");
 		compose.secrets = {
 			npm_token: {
@@ -244,6 +261,7 @@ describe("assertSafeCompose (resolved `docker compose config` output)", () => {
 				},
 			],
 		};
+		compose.networks.appnet = { driver: "bridge" };
 		expect(() =>
 			assertSafeCompose(compose, ctxFor("supabase", ["kong"]), "resolved"),
 		).not.toThrow();
@@ -252,7 +270,7 @@ describe("assertSafeCompose (resolved `docker compose config` output)", () => {
 		).not.toThrow();
 	});
 
-	it("rejects interpolation in build.secrets in raw mode", () => {
+	it("rejects interpolation in build.secrets and network driver in raw mode", () => {
 		const withSecretVar = fixture("supabase");
 		withSecretVar.services.kong.build = {
 			context: "/etc/nitrobase/apps/supabase-0123abcd",
@@ -265,6 +283,12 @@ describe("assertSafeCompose (resolved `docker compose config` output)", () => {
 		};
 		expect(() =>
 			assertSafeCompose(withSecretVar, ctxFor("supabase", ["kong"]), "raw"),
+		).toThrow();
+
+		const withDriverVar = fixture("supabase");
+		withDriverVar.networks.lan = { driver: "${NET_DRIVER:-bridge}" };
+		expect(() =>
+			assertSafeCompose(withDriverVar, ctxFor("supabase", ["kong"]), "raw"),
 		).toThrow();
 	});
 

@@ -863,4 +863,28 @@ describe("build secrets and network drivers", () => {
 `;
 		expect(() => run(reserved)).toThrow(/managed by Nitrobase/);
 	});
+
+	it("allows bridge network driver and rejects macvlan", () => {
+		const bridge = `services:
+  web:
+    image: nginx
+    networks: [appnet]
+networks:
+  appnet:
+    driver: bridge
+`;
+		expect(() => run(bridge)).not.toThrow();
+
+		const macvlan = `services:
+  web:
+    image: nginx
+    networks: [lan]
+networks:
+  lan:
+    driver: macvlan
+    driver_opts:
+      parent: eth0
+`;
+		expect(() => run(macvlan)).toThrow(/driver: macvlan/);
+	});
 });
