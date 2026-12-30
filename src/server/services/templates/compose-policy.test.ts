@@ -186,12 +186,86 @@ describe("assertSafeCompose (resolved `docker compose config` output)", () => {
 			},
 			/project name/,
 		],
+		[
+			"build secret src outside app",
+			(c: any) => {
+				c.services.kong.build = {
+					context: "/etc/nitrobase/apps/supabase-0123abcd",
+					secrets: [{ id: "x", src: "/etc/nitrobase/apps/victim-9999/.env" }],
+				};
+			},
+			/outside the app folder/,
+		],
+		[
+			"build secret src pointing at reserved .env",
+			(c: any) => {
+				c.services.kong.build = {
+					context: "/etc/nitrobase/apps/supabase-0123abcd",
+					secrets: [
+						{ id: "x", src: "/etc/nitrobase/apps/supabase-0123abcd/.env" },
+					],
+				};
+			},
+			/managed by Nitrobase/,
+		],
+		[
+			"build secret referencing undeclared top-level secret",
+			(c: any) => {
+				c.services.kong.build = {
+					context: "/etc/nitrobase/apps/supabase-0123abcd",
+					secrets: [{ source: "missing_secret" }],
+				};
+			},
+			/build\.secrets\.source: missing_secret/,
+		],
 	])("rejects %s", (_label, mutate, error) => {
 		const compose = fixture("supabase");
 		mutate(compose);
 		expect(() =>
 			assertSafeCompose(compose, ctxFor("supabase", ["kong"]), "resolved"),
 		).toThrow(error);
+	});
+
+	it("accepts build secrets inside the app folder", () => {
+		const compose = fixture("supabase");
+		compose.secrets = {
+			npm_token: {
+				file: "/etc/nitrobase/apps/supabase-0123abcd/secrets/npm_token",
+			},
+		};
+		compose.services.kong.build = {
+			context: "/etc/nitrobase/apps/supabase-0123abcd",
+			secrets: [
+				"npm_token",
+				{ source: "npm_token", target: "npm" },
+				{
+					id: "x",
+					src: "/etc/nitrobase/apps/supabase-0123abcd/secrets/api.key",
+				},
+			],
+		};
+		expect(() =>
+			assertSafeCompose(compose, ctxFor("supabase", ["kong"]), "resolved"),
+		).not.toThrow();
+		expect(() =>
+			assertSafeCompose(compose, ctxFor("supabase", ["kong"]), "raw"),
+		).not.toThrow();
+	});
+
+	it("rejects interpolation in build.secrets in raw mode", () => {
+		const withSecretVar = fixture("supabase");
+		withSecretVar.services.kong.build = {
+			context: "/etc/nitrobase/apps/supabase-0123abcd",
+			secrets: [
+				{
+					id: "x",
+					src: "/etc/nitrobase/apps/supabase-0123abcd/${SECRET_PATH}",
+				},
+			],
+		};
+		expect(() =>
+			assertSafeCompose(withSecretVar, ctxFor("supabase", ["kong"]), "raw"),
+		).toThrow();
 	});
 
 	it("reports a Docker socket bind before security_opt", () => {

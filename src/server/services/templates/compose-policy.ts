@@ -487,6 +487,7 @@ function checkBuild(
 	ctx: ComposePolicyContext,
 	mode: PolicyMode,
 	service: string,
+	declaredSecrets: Set<string>,
 ): void {
 	if (build === undefined) return;
 	if (typeof build === "string") {
@@ -549,6 +550,54 @@ function checkBuild(
 			});
 		}
 	}
+	if (build.secrets !== undefined) {
+		if (!Array.isArray(build.secrets)) {
+			fail("COMPOSE_FIELD_INVALID", { service, field: "build.secrets" });
+		}
+		for (const entry of build.secrets) {
+			if (typeof entry === "string") {
+				scalar(mode, service, "build.secrets", entry);
+				if (!declaredSecrets.has(entry)) {
+					fail("COMPOSE_NOT_ALLOWED", {
+						service,
+						setting: `build.secrets: ${entry}`,
+					});
+				}
+				continue;
+			}
+			if (!isObj(entry)) {
+				fail("COMPOSE_FIELD_INVALID", { service, field: "build.secrets" });
+			}
+			scalar(mode, service, "build.secrets.id", entry.id);
+			let hasOrigin = false;
+			if (entry.src !== undefined) {
+				hasOrigin = true;
+				checkPathField(mode, ctx, service, "build.secrets.src", entry.src);
+				assertBindableInApp(ctx.appRoot, entry.src as string, { service });
+			}
+			if (entry.file !== undefined) {
+				hasOrigin = true;
+				checkPathField(mode, ctx, service, "build.secrets.file", entry.file);
+				assertBindableInApp(ctx.appRoot, entry.file as string, { service });
+			}
+			if (entry.source !== undefined) {
+				hasOrigin = true;
+				scalar(mode, service, "build.secrets.source", entry.source);
+				if (
+					typeof entry.source !== "string" ||
+					!declaredSecrets.has(entry.source)
+				) {
+					fail("COMPOSE_NOT_ALLOWED", {
+						service,
+						setting: `build.secrets.source: ${String(entry.source)}`,
+					});
+				}
+			}
+			if (!hasOrigin) {
+				fail("COMPOSE_FIELD_INVALID", { service, field: "build.secrets" });
+			}
+		}
+	}
 }
 
 /**
@@ -581,6 +630,7 @@ export function assertSafeCompose(
 	// Top-level resources.
 	const declaredVolumes = new Set<string>();
 	const declaredNetworks = new Set<string>(["default"]);
+	const declaredSecrets = new Set<string>();
 	const checkResources = (kind: string, entries: unknown) => {
 		if (entries === undefined) return;
 		if (!isObj(entries)) fail("COMPOSE_TOP_LEVEL_NOT_MAPPING", { kind });
@@ -653,6 +703,7 @@ export function assertSafeCompose(
 				}
 			}
 			if (kind === "networks") declaredNetworks.add(key);
+			if (kind === "secrets") declaredSecrets.add(key);
 		}
 	};
 	checkResources("volumes", compose.volumes);
@@ -796,7 +847,7 @@ export function assertSafeCompose(
 				isObj(file) ? file.path : file,
 			);
 		}
-		checkBuild(svc.build, ctx, mode, name);
+		checkBuild(svc.build, ctx, mode, name, declaredSecrets);
 
 		if (svc.network_mode === undefined) {
 			const networks = isObj(svc.networks)
