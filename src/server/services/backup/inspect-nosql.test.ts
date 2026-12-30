@@ -493,6 +493,7 @@ describe("sqlite", () => {
 				const file = join(dir, "app.db");
 				sqlite(
 					file,
+					".dbconfig defensive off",
 					`CREATE TABLE users (id INTEGER); INSERT INTO users VALUES (1), (2);
 					 CREATE TABLE sqlitex (a); INSERT INTO sqlitex VALUES (1);
 					 PRAGMA writable_schema = ON;

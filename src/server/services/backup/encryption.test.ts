@@ -44,16 +44,17 @@ function decrypt(data: Buffer, password: string) {
 
 /** Run a script like the tools container does: key on stdin, data via files. */
 function sh(script: string, input: string) {
-	return spawnSync("sh", ["-c", script], {
+	return spawnSync("bash", ["-c", script], {
 		input,
 		maxBuffer: 64 * 1024 * 1024,
 	});
 }
 
 const opensslWorks =
-	spawnSync("sh", [
+	process.platform !== "win32" &&
+	spawnSync("bash", [
 		"-c",
-		"echo x | NITROBASE_BACKUP_KEY=ab openssl enc -aes-256-cbc -pbkdf2 -md sha256 -iter 1 -pass env:NITROBASE_BACKUP_KEY -salt >/dev/null",
+		"set -o pipefail; echo x | NITROBASE_BACKUP_KEY=ab openssl enc -aes-256-cbc -pbkdf2 -md sha256 -iter 1 -pass env:NITROBASE_BACKUP_KEY -salt >/dev/null",
 	]).status === 0;
 
 describe("backup key", () => {
