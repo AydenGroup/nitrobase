@@ -30,6 +30,16 @@ describe("redis command runner", () => {
 
 	it("allows only reading commands in read-only mode", () => {
 		expect(checkRedisCommand("get user:1", ro)).toEqual(["get", "user:1"]);
+		expect(checkRedisCommand("GET store", ro)).toEqual(["GET", "store"]);
+		expect(checkRedisCommand("ZRANGE store 0 -1", ro)).toEqual([
+			"ZRANGE",
+			"store",
+			"0",
+			"-1",
+		]);
+		expect(
+			checkRedisCommand("GEOSEARCH store FROMLONLAT 0 0 BYRADIUS 1 km", ro)[0],
+		).toBe("GEOSEARCH");
 		expect(checkRedisCommand("SCAN 0 MATCH user:* COUNT 100", ro)[0]).toBe(
 			"SCAN",
 		);
@@ -42,9 +52,14 @@ describe("redis command runner", () => {
 			"OBJECT FREQ2 k",
 			"MEMORY PURGE",
 			"XADD s * a 1",
+			"ZRANGE k 0 -1 STORE dst",
+			"zrange k 0 -1 store dst",
+			"GEOSEARCH k FROMLONLAT 0 0 BYRADIUS 1 km STORE dst",
+			"GEOSEARCH k FROMLONLAT 0 0 BYRADIUS 1 km STOREDIST dst",
 		]) {
 			expect(() => checkRedisCommand(line, ro), line).toThrow();
 		}
+		expect(checkRedisCommand("ZRANGE k 0 -1 STORE dst", rw)[0]).toBe("ZRANGE");
 	});
 
 	it("refuses administration and blocking commands in every mode", () => {
