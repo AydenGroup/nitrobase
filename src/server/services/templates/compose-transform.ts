@@ -689,6 +689,29 @@ export function transformCompose(
 			}
 			if (build.privileged === true)
 				fail("COMPOSE_PRIVILEGED_BUILD", { service: name });
+			if (Array.isArray(build.secrets)) {
+				build.secrets = build.secrets.map((entry) => {
+					if (!isObj(entry)) return entry;
+					const next: Obj = { ...entry };
+					if (typeof next.src === "string") {
+						next.src = checkRelativeFile(
+							next.src,
+							ctx,
+							name,
+							"build.secrets.src",
+						);
+					}
+					if (typeof next.file === "string") {
+						next.file = checkRelativeFile(
+							next.file,
+							ctx,
+							name,
+							"build.secrets.file",
+						);
+					}
+					return next;
+				});
+			}
 			svc.build = build;
 		}
 

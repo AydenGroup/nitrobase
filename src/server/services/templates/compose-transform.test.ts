@@ -817,3 +817,74 @@ volumes:
 		).not.toThrow();
 	});
 });
+
+describe("build secrets and network drivers", () => {
+	it("rewrites relative build.secrets[].src into the app root and rejects escapes or reserved files", () => {
+		const valid = `services:
+  web:
+    build:
+      context: .
+      secrets:
+        - id: api_key
+          src: ./secrets/api.key
+`;
+		const { services } = run(valid);
+		expect(services.web.build.secrets).toEqual([
+			{ id: "api_key", src: `${ctx().appRoot}/secrets/api.key` },
+		]);
+
+		const outside = `services:
+  web:
+    build:
+      context: .
+      secrets:
+        - id: x
+          src: /etc/nitrobase/apps/victim-9999/.env
+`;
+		expect(() => run(outside)).toThrow(/outside the app folder/);
+
+		const escapedPath = `services:
+  web:
+    build:
+      context: .
+      secrets:
+        - id: x
+          src: ../victim-9999/.env
+`;
+		expect(() => run(escapedPath)).toThrow(/escapes/);
+
+		const reserved = `services:
+  web:
+    build:
+      context: .
+      secrets:
+        - id: x
+          src: ./.env
+`;
+		expect(() => run(reserved)).toThrow(/managed by Nitrobase/);
+	});
+
+	it("allows bridge network driver and rejects macvlan", () => {
+		const bridge = `services:
+  web:
+    image: nginx
+    networks: [appnet]
+networks:
+  appnet:
+    driver: bridge
+`;
+		expect(() => run(bridge)).not.toThrow();
+
+		const macvlan = `services:
+  web:
+    image: nginx
+    networks: [lan]
+networks:
+  lan:
+    driver: macvlan
+    driver_opts:
+      parent: eth0
+`;
+		expect(() => run(macvlan)).toThrow(/driver: macvlan/);
+	});
+});

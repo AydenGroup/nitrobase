@@ -295,6 +295,18 @@ export function checkRedisCommand(
 				`${command} ${args[1] ?? ""}`.trim(),
 			);
 		}
+		if (command === "ZRANGE" || command === "GEOSEARCH") {
+			const writeOption = args
+				.slice(2)
+				.map((arg) => arg.toUpperCase())
+				.find((arg) => arg === "STORE" || arg === "STOREDIST");
+			if (writeOption) {
+				throw new ConsoleRefusal(
+					"DATABASE_COMMAND_READ_ONLY",
+					`${command} ${writeOption}`,
+				);
+			}
+		}
 	}
 	return args;
 }
